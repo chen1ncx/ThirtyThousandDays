@@ -1,0 +1,8 @@
+build/
+dist/
+*.apk
+*.apk.idsig
+keystore.jks
+icon-*.png
+*.iml
+.gradle/
