@@ -19,7 +19,9 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -47,6 +49,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.time.LocalDate;
+import java.time.LocalTime;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -376,6 +379,51 @@ public class MainActivity extends Activity {
         hero.addView(numRow, lp(ViewGroup.LayoutParams.WRAP_CONTENT, -1, 0));
         hero.addView(barWrap, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 12));
         hero.addView(legend, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(0x26FFFFFF);
+        hero.addView(divider, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(1), 10));
+
+        LocalTime nowTime = LocalTime.now();
+        int leftToday = 24 * 60 - (nowTime.getHour() * 60 + nowTime.getMinute());
+        String hh = String.valueOf(leftToday / 60);
+        String mm = String.format("%02d", leftToday % 60);
+        String combo = hh + " h " + mm + " m";
+        SpannableString comboStr = new SpannableString(combo);
+        int hStart = hh.length() + 1;
+        int mStart = hStart + 1 + 1 + mm.length() + 1;
+        comboStr.setSpan(new RelativeSizeSpan(0.5f), hStart, hStart + 1, 0);
+        comboStr.setSpan(new RelativeSizeSpan(0.5f), mStart, mStart + 1, 0);
+        comboStr.setSpan(new ForegroundColorSpan(0xB8FFFFFF), hStart, hStart + 1, 0);
+        comboStr.setSpan(new ForegroundColorSpan(0xB8FFFFFF), mStart, mStart + 1, 0);
+
+        TextView todayLabel = tv("今天还剩", 8.5f, 0xC7FFFFFF, false);
+        todayLabel.setGravity(Gravity.LEFT);
+        TextView todayNum = tv("", 22, 0xFFFFFFFF, true);
+        todayNum.setText(comboStr);
+        todayNum.setGravity(Gravity.LEFT);
+        todayNum.setIncludeFontPadding(false);
+        hero.addView(todayLabel, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        hero.addView(todayNum, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 2));
+
+        if (leftToday <= 270 && diaryOf(LocalDate.now()).isEmpty()) {
+            TextView prompt = tv("写一写今日小日记", 9, pal.primary, true);
+            prompt.setGravity(Gravity.CENTER);
+            prompt.setBackground(pill(0x40000000));
+            prompt.setPadding(dp(14), dp(6), dp(14), dp(6));
+            tap(prompt, () -> {
+                nav = 12;
+                buildDiaryEdit(LocalDate.now());
+            });
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            plp.gravity = Gravity.CENTER_HORIZONTAL;
+            plp.topMargin = dp(8);
+            hero.addView(prompt, plp);
+
+            TextView promptHint = tv("记录一下今天的日常", 8, 0x99FFFFFF, false);
+            hero.addView(promptHint, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 5));
+        }
 
         // stage card
         LinearLayout stageCard = column();
@@ -743,8 +791,8 @@ public class MainActivity extends Activity {
         list.addView(rowItem("修改生日日期", this::buildPicker), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
         list.addView(rowItem("切换屏幕形状", this::buildShape), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
         list.addView(rowItem("检查更新", this::buildUpdate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-        list.addView(rowItem("赞赏", this::buildDonate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
         list.addView(rowItem("主题色", this::buildThemes), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+        list.addView(rowItem("赞赏", this::buildDonate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
         list.addView(rowItem("关于", this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
         sc.addView(list);
         col.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -830,19 +878,22 @@ public class MainActivity extends Activity {
             weekRow.addView(t);
         }
 
-        final CalendarGrid grid = new CalendarGrid((y, m, d) -> buildHistory(m, d));
+        final CalendarGrid grid = new CalendarGrid((y, m, d) -> buildHistory(LocalDate.of(y, m, d)));
         grid.setMonth(ym[0], ym[1]);
+        grid.setMarked(diaryDays(ym[0], ym[1]));
         tap(prev, () -> {
             ym[1]--;
             if (ym[1] == 0) { ym[1] = 12; ym[0]--; }
             label.setText(ym[0] + " 年 " + ym[1] + " 月");
             grid.setMonth(ym[0], ym[1]);
+            grid.setMarked(diaryDays(ym[0], ym[1]));
         });
         tap(next, () -> {
             ym[1]++;
             if (ym[1] == 13) { ym[1] = 1; ym[0]++; }
             label.setText(ym[0] + " 年 " + ym[1] + " 月");
             grid.setMonth(ym[0], ym[1]);
+            grid.setMarked(diaryDays(ym[0], ym[1]));
         });
 
         col.addView(monthRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(28), 8));
@@ -858,6 +909,7 @@ public class MainActivity extends Activity {
     class CalendarGrid extends View {
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         final DayPick dayPick;
+        java.util.Set<Integer> marked = new java.util.HashSet<>();
         int year, month;
 
         CalendarGrid(DayPick pick) {
@@ -870,6 +922,11 @@ public class MainActivity extends Activity {
         void setMonth(int y, int m) {
             year = y;
             month = m;
+            invalidate();
+        }
+
+        void setMarked(java.util.Set<Integer> marks) {
+            marked = marks;
             invalidate();
         }
 
@@ -897,6 +954,10 @@ public class MainActivity extends Activity {
                 }
                 p.setColor(isToday ? ON_PRIMARY : (ci == 0 || ci == 6 ? 0xFF8C909C : TEXT));
                 c.drawText(String.valueOf(d), cx, cy + sp(3.6f), p);
+                if (marked.contains(d)) {
+                    p.setColor(pal.primary);
+                    c.drawCircle(cx, cy + rh * 0.36f, Math.max(dp(1.2f), rh * 0.07f), p);
+                }
             }
         }
 
@@ -917,14 +978,39 @@ public class MainActivity extends Activity {
         }
     }
 
-    void buildHistory(final int month, final int day) {
+    void buildHistory(final LocalDate date) {
         nav = 10;
         root.removeAllViews();
+        final int month = date.getMonthValue();
+        final int day = date.getDayOfMonth();
         LinearLayout col = column();
         col.setPadding(sidePad(), topPad(8), sidePad(), dp(6));
         col.addView(head(month + " 月 " + day + " 日", "返回", this::buildCalendar));
+
+        LinearLayout journal = column();
+        journal.setPadding(dp(12), dp(9), dp(12), dp(10));
+        journal.setBackground(round(CARD, 14));
+        TextView jTitle = tv("今日日记", 8.5f, MUTED, false);
+        journal.addView(jTitle);
+        String jt = diaryOf(date);
+        if (jt.isEmpty()) {
+            TextView add = tv("写一写今日小日记，记录一下今天的日常", 9.5f, pal.primary, true);
+            add.setPadding(0, dp(4), 0, 0);
+            journal.addView(add);
+        } else {
+            TextView body = tv(jt, 9.5f, TEXT, false);
+            body.setMaxLines(4);
+            body.setPadding(0, dp(4), 0, 0);
+            journal.addView(body);
+        }
+        tap(journal, () -> {
+            nav = 12;
+            buildDiaryEdit(date);
+        });
+        col.addView(journal, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+
         TextView kicker = tv("历史上的今天", 8.5f, MUTED, false);
-        col.addView(kicker, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 2));
+        col.addView(kicker, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
 
         final LinearLayout box = column();
         final TextView status = tv("加载中…", 10, MUTED, false);
@@ -938,13 +1024,13 @@ public class MainActivity extends Activity {
         col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        final String date = String.format("%02d-%02d", month, day);
+        final String md = String.format("%02d-%02d", month, day);
         new Thread(() -> {
             String err = null;
             JSONArray items = null;
             try {
                 HttpURLConnection c = (HttpURLConnection) new URL(
-                        "https://60s.viki.moe/v2/today_in_history?date=" + date).openConnection();
+                        "https://60s.viki.moe/v2/today_in_history?date=" + md).openConnection();
                 c.setRequestProperty("User-Agent", "3wantian");
                 c.setConnectTimeout(10000);
                 c.setReadTimeout(10000);
@@ -1053,6 +1139,39 @@ public class MainActivity extends Activity {
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    void buildDiaryEdit(final LocalDate day) {
+        nav = 12;
+        root.removeAllViews();
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), dp(8));
+        col.addView(head(day.getMonthValue() + " 月 " + day.getDayOfMonth() + " 日", "返回", () -> buildHistory(day)));
+
+        final EditText et = new EditText(this);
+        et.setText(diaryOf(day));
+        et.setHint("今天发生了什么？");
+        et.setHintTextColor(MUTED);
+        et.setTextColor(TEXT);
+        et.setTextSize(11);
+        et.setGravity(Gravity.TOP);
+        et.setBackground(round(CARD, 14));
+        et.setPadding(dp(12), dp(10), dp(12), dp(10));
+        col.addView(et, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        LinearLayout rowBtns = row();
+        TextView save = tv("保存", 12, ON_PRIMARY, true);
+        save.setGravity(Gravity.CENTER);
+        save.setBackground(round(pal.primary, 100));
+        tap(save, () -> {
+            prefs.edit().putString(diaryKey(day), et.getText().toString().trim()).apply();
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(et.getWindowToken(), 0);
+            buildMain();
+        });
+        rowBtns.addView(save, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+        col.addView(rowBtns, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
     void buildDonate() {
         nav = 7;
         root.removeAllViews();
@@ -1102,6 +1221,27 @@ public class MainActivity extends Activity {
         root.addView(col);
 
         checkUpdate(status, btn);
+    }
+
+    String diaryKey(LocalDate d) {
+        return "diary_" + d.toString();
+    }
+
+    String diaryOf(LocalDate d) {
+        return prefs.getString(diaryKey(d), "");
+    }
+
+    java.util.Set<Integer> diaryDays(int year, int month) {
+        java.util.Set<Integer> set = new java.util.HashSet<>();
+        String prefix = String.format("diary_%04d-%02d-", year, month);
+        for (String k : prefs.getAll().keySet()) {
+            if (!k.startsWith(prefix)) continue;
+            try {
+                set.add(Integer.parseInt(k.substring(prefix.length())));
+            } catch (Exception ignored) {
+            }
+        }
+        return set;
     }
 
     JSONArray countdowns() {
