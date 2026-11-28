@@ -178,7 +178,7 @@ public class MainActivity extends Activity {
 
     int sidePad() {
         int w = getResources().getDisplayMetrics().widthPixels;
-        return roundScreen ? Math.round(w * 0.115f) : dp(13);
+        return roundScreen ? Math.round(w * 0.115f) : dp(12);
     }
 
     int topPad(int squareDp) {
@@ -316,7 +316,7 @@ public class MainActivity extends Activity {
 
         // hero card
         LinearLayout hero = column();
-        hero.setPadding(dp(16), dp(12), dp(16), dp(13));
+        hero.setPadding(dp(15), dp(10), dp(15), dp(11));
         GradientDrawable hbg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{pal.c1, pal.c2});
         hbg.setCornerRadius(dp(26));
         hero.setBackground(hbg);
@@ -352,7 +352,7 @@ public class MainActivity extends Activity {
         hero.addView(kicker);
         hero.addView(numRow, lp(ViewGroup.LayoutParams.WRAP_CONTENT, -1, 0));
         hero.addView(barWrap, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 12));
-        hero.addView(legend, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        hero.addView(legend, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
 
         // stage card
         LinearLayout stageCard = column();
