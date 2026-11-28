@@ -10,6 +10,7 @@ import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.RectF;
@@ -24,12 +25,15 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
+import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.view.animation.AccelerateDecelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -99,6 +103,8 @@ public class MainActivity extends Activity {
     boolean wasStopped = false;
     boolean animateIn = true;
     boolean roundScreen = false;
+    boolean cdDeleting = false;
+    int keepScrollY = -1;
 
     // picker state
     int pkY = 1995, pkM = 6, pkD = 15;
@@ -187,6 +193,13 @@ public class MainActivity extends Activity {
     }
 
     // ---------- helpers ----------
+
+    int glass(int color, float dark, float alpha) {
+        int r = (int) (Color.red(color) * dark);
+        int g = (int) (Color.green(color) * dark);
+        int b = (int) (Color.blue(color) * dark);
+        return Color.argb((int) (255 * alpha), r, g, b);
+    }
 
     int dp(float v) {
         return Math.round(v * density);
@@ -334,6 +347,16 @@ public class MainActivity extends Activity {
         numRow.addView(num);
         numRow.addView(unit);
 
+        View numSpacer = new View(this);
+        numRow.addView(numSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        Chevron arrow = new Chevron();
+        tap(arrow, this::buildCalendar);
+        LinearLayout.LayoutParams arrowLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        arrowLp.leftMargin = dp(4);
+        arrowLp.topMargin = dp(4);
+        numRow.addView(arrow, arrowLp);
+
         Bar bar = new Bar(pal.primary, pal.accent, dp(5), 0x33FFFFFF, animate ? 0f : pct);
         if (animate) {
             bar.animateTo(pct, 1050);
@@ -402,6 +425,84 @@ public class MainActivity extends Activity {
         statsCard.addView(statRow("还剩", Math.max(0, remain) + " 天", 0));
         statsCard.addView(statRow("距生日", toBirthday() + " 天", 7));
 
+        final LinearLayout cdCard = column();
+        cdCard.setPadding(dp(14), dp(10), dp(14), dp(10));
+        cdCard.setBackground(round(CARD, 18));
+        LinearLayout cdHead = row();
+        TextView cdTitle = tv("倒数日", 9, MUTED, false);
+        cdTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final java.util.ArrayList<View> marks = new java.util.ArrayList<>();
+        final TextView minus = tv("\u2212", 11, 0xFFFFB4AB, true);
+        minus.setGravity(Gravity.CENTER);
+        minus.setBackground(pill(cdDeleting ? 0x33FFB4AB : 0x1AFFB4AB));
+        LinearLayout.LayoutParams minusLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        minusLp.rightMargin = dp(6);
+        tap(minus, () -> {
+            cdDeleting = !cdDeleting;
+            minus.setBackground(pill(cdDeleting ? 0x33FFB4AB : 0x1AFFB4AB));
+            for (View m : marks) m.setVisibility(cdDeleting ? View.VISIBLE : View.GONE);
+        });
+
+        TextView plus = tv("+", 11, ON_PRIMARY, true);
+        plus.setGravity(Gravity.CENTER);
+        plus.setBackground(pill(pal.primary));
+        LinearLayout.LayoutParams plusLp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        tap(plus, this::buildCountdownAdd);
+        cdHead.addView(cdTitle);
+        cdHead.addView(minus, minusLp);
+        cdHead.addView(plus, plusLp);
+        cdCard.addView(cdHead);
+
+        JSONArray cds = countdowns();
+        for (int i = 0; i < cds.length(); i++) {
+            JSONObject o = cds.optJSONObject(i);
+            if (o == null) continue;
+            final String nm = o.optString("name", "倒数日");
+            final String dateStr = o.optString("date", "");
+            LocalDate d0;
+            try {
+                d0 = LocalDate.parse(dateStr);
+            } catch (Exception e) {
+                continue;
+            }
+            long left = ChronoUnit.DAYS.between(LocalDate.now(), d0);
+            final LinearLayout r = row();
+            r.setPadding(dp(6), dp(4), dp(6), dp(4));
+            TextView n = tv(nm, 10.5f, TEXT, false);
+            n.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView v = tv(left >= 0 ? "还有 " + left + " 天" : "已过 " + (-left) + " 天", 10,
+                    left >= 0 ? pal.primary : MUTED, true);
+            final TextView del = tv("\u00d7", 12, 0xFFFFB4AB, true);
+            del.setPadding(dp(8), 0, dp(2), 0);
+            del.setVisibility(cdDeleting ? View.VISIBLE : View.GONE);
+            r.addView(n);
+            r.addView(v);
+            r.addView(del);
+            marks.add(del);
+            tap(r, () -> {
+                if (!cdDeleting) return;
+                JSONArray a = countdowns();
+                JSONArray b = new JSONArray();
+                for (int k = 0; k < a.length(); k++) {
+                    JSONObject it = a.optJSONObject(k);
+                    if (it == null) continue;
+                    if (nm.equals(it.optString("name")) && dateStr.equals(it.optString("date"))) continue;
+                    b.put(it);
+                }
+                saveCountdowns(b);
+                cdCard.removeView(r);
+                marks.remove(del);
+                if (marks.isEmpty()) {
+                    cdDeleting = false;
+                    minus.setVisibility(View.GONE);
+                    minus.setBackground(pill(0x1AFFB4AB));
+                }
+            });
+            cdCard.addView(r, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 4));
+        }
+        if (marks.isEmpty()) minus.setVisibility(View.GONE);
+
         TextView foot = tv(QUOTES[quoteIdx], 8, MUTED, false);
         foot.setGravity(Gravity.CENTER);
 
@@ -410,6 +511,7 @@ public class MainActivity extends Activity {
         add(col, stageCard, -1, 8);
         add(col, gridCard, -1, 8);
         add(col, statsCard, -1, 8);
+        add(col, cdCard, -1, 8);
         add(col, foot, -1, 12);
 
         sv.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -421,6 +523,12 @@ public class MainActivity extends Activity {
         sbLp.rightMargin = roundScreen ? Math.round(getResources().getDisplayMetrics().widthPixels * 0.055f) : dp(4);
         root.addView(scrollBar, sbLp);
         scrollBar.setTranslationY(dp(14));
+
+        if (keepScrollY >= 0) {
+            final int target = keepScrollY;
+            keepScrollY = -1;
+            sv.post(() -> sv.scrollTo(0, target));
+        }
         sv.getViewTreeObserver().addOnScrollChangedListener(scrollBar::invalidate);
     }
 
@@ -632,15 +740,44 @@ public class MainActivity extends Activity {
         sc.setVerticalScrollBarEnabled(false);
         sc.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout list = column();
-        list.addView(rowItem("修改生日日期", this::buildPicker), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 8));
-        list.addView(rowItem("切换屏幕形状", this::buildShape), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
-        list.addView(rowItem("检查更新", this::buildUpdate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
-        list.addView(rowItem("赞赏", this::buildDonate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
-        list.addView(rowItem("主题色", this::buildThemes), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
-        list.addView(rowItem("关于", this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
+        list.addView(rowItem("修改生日日期", this::buildPicker), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+        list.addView(rowItem("切换屏幕形状", this::buildShape), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+        list.addView(rowItem("检查更新", this::buildUpdate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+        list.addView(rowItem("赞赏", this::buildDonate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+        list.addView(rowItem("主题色", this::buildThemes), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+        list.addView(rowItem("关于", this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
         sc.addView(list);
         col.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        final ScrollBar sb = new ScrollBar(sc);
+        final FrameLayout.LayoutParams sbLp = new FrameLayout.LayoutParams(dp(4), dp(58));
+        sbLp.gravity = Gravity.RIGHT | Gravity.TOP;
+        sbLp.rightMargin = dp(3);
+        root.addView(sb, sbLp);
+        final int[] appliedH = {0};
+        sc.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            int vh = sc.getHeight();
+            if (vh <= 0) return;
+            int rowH = Math.max(dp(38), (vh - dp(18)) / 3);
+            if (rowH == appliedH[0]) return;
+            appliedH[0] = rowH;
+            for (int i = 0; i < list.getChildCount(); i++) {
+                View row = list.getChildAt(i);
+                LinearLayout.LayoutParams rlp = (LinearLayout.LayoutParams) row.getLayoutParams();
+                rlp.height = rowH;
+                row.setLayoutParams(rlp);
+            }
+        });
+
+        sc.post(() -> {
+            int[] rl = new int[2], sl = new int[2];
+            root.getLocationOnScreen(rl);
+            sc.getLocationOnScreen(sl);
+            sbLp.topMargin = (sl[1] - rl[1]) + (sc.getHeight() - sb.getHeight()) / 2;
+            sb.setLayoutParams(sbLp);
+        });
+        sc.getViewTreeObserver().addOnScrollChangedListener(sb::invalidate);
     }
 
     void buildThemes() {
@@ -656,6 +793,261 @@ public class MainActivity extends Activity {
         View bottomSpace = new View(this);
         col.addView(bottomSpace, new LinearLayout.LayoutParams(1, 0, 1f));
         root.addView(col);
+    }
+
+    void buildCalendar() {
+        nav = 9;
+        root.removeAllViews();
+        final int nowYear = LocalDate.now().getYear();
+        final int nowMonth = LocalDate.now().getMonthValue();
+        final int[] ym = {nowYear, nowMonth};
+
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), dp(6));
+        col.addView(head("日历", "返回", this::buildMain));
+
+        LinearLayout monthRow = row();
+        TextView prev = tv("\u2039", 16, pal.primary, true);
+        prev.setPadding(dp(10), 0, dp(10), 0);
+        TextView next = tv("\u203a", 16, pal.primary, true);
+        next.setPadding(dp(10), 0, dp(10), 0);
+        final TextView label = tv(ym[0] + " 年 " + ym[1] + " 月", 12, TEXT, true);
+        label.setGravity(Gravity.CENTER);
+        label.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        monthRow.addView(prev);
+        monthRow.addView(label);
+        monthRow.addView(next);
+
+        LinearLayout weekRow = row();
+        String[] wd = {"日", "一", "二", "三", "四", "五", "六"};
+        for (String w : wd) {
+            TextView t = tv(w, 8, MUTED, false);
+            t.setGravity(Gravity.CENTER);
+            t.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            weekRow.addView(t);
+        }
+
+        final CalendarGrid grid = new CalendarGrid((y, m, d) -> buildHistory(m, d));
+        grid.setMonth(ym[0], ym[1]);
+        tap(prev, () -> {
+            ym[1]--;
+            if (ym[1] == 0) { ym[1] = 12; ym[0]--; }
+            label.setText(ym[0] + " 年 " + ym[1] + " 月");
+            grid.setMonth(ym[0], ym[1]);
+        });
+        tap(next, () -> {
+            ym[1]++;
+            if (ym[1] == 13) { ym[1] = 1; ym[0]++; }
+            label.setText(ym[0] + " 年 " + ym[1] + " 月");
+            grid.setMonth(ym[0], ym[1]);
+        });
+
+        col.addView(monthRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(28), 8));
+        col.addView(weekRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(16), 2));
+        col.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    interface DayPick {
+        void onPick(int year, int month, int day);
+    }
+
+    class CalendarGrid extends View {
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final DayPick dayPick;
+        int year, month;
+
+        CalendarGrid(DayPick pick) {
+            super(MainActivity.this);
+            dayPick = pick;
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        }
+
+        void setMonth(int y, int m) {
+            year = y;
+            month = m;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            LocalDate first = LocalDate.of(year, month, 1);
+            int shift = first.getDayOfWeek().getValue() % 7;
+            int days = first.lengthOfMonth();
+            float cw = getWidth() / 7f;
+            float rh = Math.min(cw, getHeight() / 6f);
+            float top = (getHeight() - rh * 6) / 2f;
+            LocalDate today = LocalDate.now();
+            p.setTextSize(sp(10));
+            for (int d = 1; d <= days; d++) {
+                int idx = shift + d - 1;
+                int r = idx / 7;
+                int ci = idx % 7;
+                float cx = (ci + 0.5f) * cw;
+                float cy = top + (r + 0.5f) * rh;
+                boolean isToday = today.getYear() == year && today.getMonthValue() == month
+                        && today.getDayOfMonth() == d;
+                if (isToday) {
+                    p.setColor(pal.primary);
+                    c.drawCircle(cx, cy, rh * 0.40f, p);
+                }
+                p.setColor(isToday ? ON_PRIMARY : (ci == 0 || ci == 6 ? 0xFF8C909C : TEXT));
+                c.drawText(String.valueOf(d), cx, cy + sp(3.6f), p);
+            }
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_UP && dayPick != null) {
+                LocalDate first = LocalDate.of(year, month, 1);
+                int shift = first.getDayOfWeek().getValue() % 7;
+                float cw = getWidth() / 7f;
+                float rh = Math.min(cw, getHeight() / 6f);
+                float top = (getHeight() - rh * 6) / 2f;
+                int ci = (int) (e.getX() / cw);
+                int r = (int) ((e.getY() - top) / rh);
+                int d = r * 7 + ci - shift + 1;
+                if (d >= 1 && d <= first.lengthOfMonth()) dayPick.onPick(year, month, d);
+            }
+            return true;
+        }
+    }
+
+    void buildHistory(final int month, final int day) {
+        nav = 10;
+        root.removeAllViews();
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), dp(6));
+        col.addView(head(month + " 月 " + day + " 日", "返回", this::buildCalendar));
+        TextView kicker = tv("历史上的今天", 8.5f, MUTED, false);
+        col.addView(kicker, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 2));
+
+        final LinearLayout box = column();
+        final TextView status = tv("加载中…", 10, MUTED, false);
+        status.setGravity(Gravity.CENTER);
+        box.addView(status, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 16));
+
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.addView(box);
+        col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        final String date = String.format("%02d-%02d", month, day);
+        new Thread(() -> {
+            String err = null;
+            JSONArray items = null;
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(
+                        "https://60s.viki.moe/v2/today_in_history?date=" + date).openConnection();
+                c.setRequestProperty("User-Agent", "3wantian");
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(10000);
+                int code = c.getResponseCode();
+                if (code != 200) throw new Exception("HTTP " + code);
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                try (InputStream in = c.getInputStream()) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                }
+                JSONObject o = new JSONObject(bo.toString("UTF-8"));
+                items = o.optJSONObject("data") != null ? o.getJSONObject("data").optJSONArray("items") : null;
+            } catch (Exception e) {
+                err = e.getClass().getSimpleName();
+            }
+            final String ferr = err;
+            final JSONArray fitems = items;
+            runOnUiThread(() -> {
+                box.removeAllViews();
+                if (ferr != null || fitems == null || fitems.length() == 0) {
+                    TextView t = tv(ferr != null ? "获取失败：" + ferr : "这一天暂无收录", 10, MUTED, false);
+                    t.setGravity(Gravity.CENTER);
+                    box.addView(t, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 30));
+                    return;
+                }
+                for (int i = 0; i < fitems.length(); i++) {
+                    JSONObject it = fitems.optJSONObject(i);
+                    if (it == null) continue;
+                    LinearLayout card = column();
+                    card.setPadding(dp(11), dp(8), dp(11), dp(9));
+                    card.setBackground(round(CARD, 14));
+                    card.addView(tv(it.optString("year") + " 年", 8, pal.primary, true));
+                    card.addView(tv(it.optString("title"), 10.5f, TEXT, true),
+                            lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 2));
+                    box.addView(card, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
+                }
+            });
+        }).start();
+    }
+
+    void buildCountdownAdd() {
+        nav = 11;
+        root.removeAllViews();
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), dp(6));
+        col.addView(head("新倒数日", "返回", this::buildMain));
+
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout body = column();
+
+        final EditText et = new EditText(this);
+        et.setHint("名称（可不填）");
+        et.setSingleLine(true);
+        et.setTextSize(11);
+        et.setTextColor(TEXT);
+        et.setHintTextColor(MUTED);
+        et.setBackground(round(CARD, 14));
+        et.setPadding(dp(12), dp(5), dp(12), dp(5));
+        body.addView(et, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+
+        final int[] d = {LocalDate.now().getYear(), LocalDate.now().getMonthValue(), LocalDate.now().getDayOfMonth()};
+        final TextView tvY = tv(d[0] + " 年", 16, TEXT, true);
+        final TextView tvM = tv(d[1] + " 月", 16, TEXT, true);
+        final TextView tvD = tv(d[2] + " 日", 16, TEXT, true);
+
+        body.addView(pickerRow("年", tvY,
+                () -> { d[0] = Math.max(2000, d[0] - 1); tvY.setText(d[0] + " 年"); },
+                () -> { d[0] = Math.min(2100, d[0] + 1); tvY.setText(d[0] + " 年"); }),
+                lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(42), 6));
+        body.addView(pickerRow("月", tvM,
+                () -> { d[1] = d[1] == 1 ? 12 : d[1] - 1; tvM.setText(d[1] + " 月"); },
+                () -> { d[1] = d[1] == 12 ? 1 : d[1] + 1; tvM.setText(d[1] + " 月"); }),
+                lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(42), 6));
+        body.addView(pickerRow("日", tvD,
+                () -> { d[2] = d[2] == 1 ? 28 : d[2] - 1; tvD.setText(d[2] + " 日"); },
+                () -> { d[2] = d[2] == 28 ? 1 : d[2] + 1; tvD.setText(d[2] + " 日"); }),
+                lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(42), 6));
+
+        TextView save = tv("添加", 13, ON_PRIMARY, true);
+        save.setGravity(Gravity.CENTER);
+        save.setBackground(round(pal.primary, 100));
+        tap(save, () -> {
+            int day = Math.min(d[2], LocalDate.of(d[0], d[1], 1).lengthOfMonth());
+            String name = et.getText().toString().trim();
+            if (name.isEmpty()) name = "倒数日";
+            JSONArray a = countdowns();
+            try {
+                JSONObject o = new JSONObject();
+                o.put("name", name);
+                o.put("date", LocalDate.of(d[0], d[1], day).toString());
+                a.put(o);
+                saveCountdowns(a);
+            } catch (Exception ignored) {
+            }
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(et.getWindowToken(), 0);
+            buildMain();
+        });
+        body.addView(save, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(40), 12));
+
+        sv.addView(body);
+        col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     void buildDonate() {
@@ -707,6 +1099,18 @@ public class MainActivity extends Activity {
         root.addView(col);
 
         checkUpdate(status, btn);
+    }
+
+    JSONArray countdowns() {
+        try {
+            return new JSONArray(prefs.getString("countdowns", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    void saveCountdowns(JSONArray a) {
+        prefs.edit().putString("countdowns", a.toString()).apply();
     }
 
     int cmpVersion(String a, String b) {
@@ -861,7 +1265,6 @@ public class MainActivity extends Activity {
         else if (nav == 4 && birth != null) buildSettings();
         else if (nav == 5) buildSettings();
         else if (nav == 7 || nav == 8) buildSettings();
-        else if (nav == 6) buildMain();
         else super.onBackPressed();
     }
 
@@ -939,6 +1342,74 @@ public class MainActivity extends Activity {
                 c.setTranslationY(excess);
             });
             spring.start();
+        }
+    }
+
+    class SmoothScrollView extends ScrollView {
+        float lastY;
+        boolean dragging;
+        VelocityTracker vt;
+
+        SmoothScrollView() {
+            super(MainActivity.this);
+            setOverScrollMode(View.OVER_SCROLL_NEVER);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    lastY = ev.getY();
+                    dragging = false;
+                    if (vt != null) vt.recycle();
+                    vt = VelocityTracker.obtain();
+                    vt.addMovement(ev);
+                    return false;
+                case MotionEvent.ACTION_MOVE:
+                    if (vt != null) vt.addMovement(ev);
+                    if (!dragging && Math.abs(ev.getY() - lastY) > dp(4)) dragging = true;
+                    return dragging;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    if (vt != null) {
+                        vt.recycle();
+                        vt = null;
+                    }
+                    return dragging;
+            }
+            return super.onInterceptTouchEvent(ev);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (!dragging) return super.onTouchEvent(ev);
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE: {
+                    if (vt != null) vt.addMovement(ev);
+                    float y = ev.getY();
+                    scrollBy(0, (int) (lastY - y));
+                    lastY = y;
+                    return true;
+                }
+                case MotionEvent.ACTION_UP: {
+                    if (vt != null) {
+                        vt.computeCurrentVelocity(1000);
+                        fling((int) -vt.getYVelocity());
+                        vt.recycle();
+                        vt = null;
+                    }
+                    dragging = false;
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    if (vt != null) {
+                        vt.recycle();
+                        vt = null;
+                    }
+                    return true;
+            }
+            return true;
         }
     }
 
@@ -1037,6 +1508,29 @@ public class MainActivity extends Activity {
                 }
             }
             return true;
+        }
+    }
+
+    class Chevron extends View {
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Chevron() {
+            super(MainActivity.this);
+            setBackground(pill(0x1FFFFFFF));
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(dp(1.4f));
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            p.setColor(0xE6FFFFFF);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            float s = getHeight() * 0.13f;
+            float ox = s * 0.8f;
+            c.drawLine(cx - ox, cy - s, cx + ox, cy, p);
+            c.drawLine(cx + ox, cy, cx - ox, cy + s, p);
         }
     }
 
