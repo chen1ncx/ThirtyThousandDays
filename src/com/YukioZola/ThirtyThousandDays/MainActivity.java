@@ -2,6 +2,9 @@ package com.YukioZola.ThirtyThousandDays;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.pm.PackageInstaller;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -33,7 +36,15 @@ import android.widget.ScrollView;
 import android.widget.Toast;
 import android.widget.TextView;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.time.LocalDate;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
 import java.time.temporal.ChronoUnit;
 
 public class MainActivity extends Activity {
@@ -616,11 +627,19 @@ public class MainActivity extends Activity {
         LinearLayout col = column();
         col.setPadding(sidePad(), topPad(8), sidePad(), dp(6));
         col.addView(head("设置", "完成", this::buildMain));
-        col.addView(rowItem("修改生日日期", this::buildPicker), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 8));
-        col.addView(rowItem("切换屏幕形状", this::buildShape), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
-        col.addView(rowItem("主题色", this::buildThemes), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
-        col.addView(rowItem("关于", this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
-        root.addView(col);
+        ScrollView sc = new ScrollView(this);
+        sc.setVerticalScrollBarEnabled(false);
+        sc.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout list = column();
+        list.addView(rowItem("修改生日日期", this::buildPicker), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 8));
+        list.addView(rowItem("切换屏幕形状", this::buildShape), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
+        list.addView(rowItem("检查更新", this::buildUpdate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
+        list.addView(rowItem("赞赏", this::buildDonate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
+        list.addView(rowItem("主题色", this::buildThemes), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
+        list.addView(rowItem("关于", this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 4));
+        sc.addView(list);
+        col.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     void buildThemes() {
@@ -636,6 +655,156 @@ public class MainActivity extends Activity {
         View bottomSpace = new View(this);
         col.addView(bottomSpace, new LinearLayout.LayoutParams(1, 0, 1f));
         root.addView(col);
+    }
+
+    void buildDonate() {
+        nav = 7;
+        root.removeAllViews();
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), dp(12));
+        col.setGravity(Gravity.CENTER_HORIZONTAL);
+        col.addView(head("赞赏", "返回", this::buildSettings));
+
+        TextView l1 = tv("赞助开发者", 13, TEXT, true);
+        l1.setGravity(Gravity.CENTER);
+        TextView l2 = tv("打赏多少随意", 10, pal.primary, true);
+        l2.setGravity(Gravity.CENTER);
+        TextView l3 = tv("你的支持会用于继续维护这个应用", 8, MUTED, false);
+        l3.setGravity(Gravity.CENTER);
+
+        ImageView qr = new ImageView(this);
+        qr.setImageResource(R.drawable.donate_qr);
+        qr.setBackground(round(0xFFFFFFFF, 10));
+        qr.setPadding(dp(4), dp(4), dp(4), dp(4));
+
+        col.addView(l1, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 10));
+        col.addView(l2, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
+        col.addView(qr, lp(dp(96), dp(96), 10));
+        col.addView(l3, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        root.addView(col);
+    }
+
+    void buildUpdate() {
+        nav = 8;
+        root.removeAllViews();
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), dp(12));
+        col.addView(head("检查更新", "返回", this::buildSettings));
+
+        TextView cur = tv("当前版本 " + versionName(), 10, MUTED, false);
+        TextView status = tv("正在检查…", 11, TEXT, true);
+        status.setGravity(Gravity.CENTER);
+        TextView btn = tv("下载并安装", 12, ON_PRIMARY, true);
+        btn.setGravity(Gravity.CENTER);
+        btn.setBackground(round(pal.primary, 100));
+        btn.setVisibility(View.GONE);
+        tap(btn, () -> btn.setEnabled(true));
+
+        col.addView(cur, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 16));
+        col.addView(status, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        col.addView(btn, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 14));
+        root.addView(col);
+
+        checkUpdate(status, btn);
+    }
+
+    int cmpVersion(String a, String b) {
+        String[] x = a.split("\\."), y = b.split("\\.");
+        for (int i = 0; i < Math.max(x.length, y.length); i++) {
+            int p = i < x.length ? parseIntSafe(x[i]) : 0;
+            int q = i < y.length ? parseIntSafe(y[i]) : 0;
+            if (p != q) return p - q;
+        }
+        return 0;
+    }
+
+    int parseIntSafe(String s) {
+        try {
+            return Integer.parseInt(s.replaceAll("[^0-9]", ""));
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    void checkUpdate(final TextView status, final TextView btn) {
+        new Thread(() -> {
+            String tag = null, url = null, err = null;
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(
+                        "https://api.github.com/repos/chen1ncx/ThirtyThousandDays/releases/latest").openConnection();
+                c.setRequestProperty("User-Agent", "3wantian");
+                c.setRequestProperty("Accept", "application/vnd.github+json");
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(10000);
+                int code = c.getResponseCode();
+                if (code == 404) {
+                    tag = "";
+                } else if (code != 200) {
+                    throw new Exception("HTTP " + code);
+                } else {
+                    ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                    try (InputStream in = c.getInputStream()) {
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                    }
+                    JSONObject o = new JSONObject(bo.toString("UTF-8"));
+                    tag = o.optString("tag_name", "");
+                    JSONArray assets = o.optJSONArray("assets");
+                    if (assets != null && assets.length() > 0) {
+                        url = assets.getJSONObject(0).optString("browser_download_url", null);
+                    }
+                }
+            } catch (Exception e) {
+                err = e.getClass().getSimpleName();
+            }
+            final String ftag = tag, furl = url, ferr = err;
+            runOnUiThread(() -> {
+                if (ferr != null) {
+                    status.setText("检查失败：" + ferr + "\n请确认手表网络");
+                    return;
+                }
+                String latest = ftag.startsWith("v") ? ftag.substring(1) : ftag;
+                if (latest.isEmpty()) {
+                    status.setText("还没有发布版本");
+                    return;
+                }
+                if (cmpVersion(latest, versionName()) > 0 && furl != null) {
+                    status.setText("发现新版本 " + latest);
+                    btn.setVisibility(View.VISIBLE);
+                    final String u = furl;
+                    btn.setOnClickListener(v -> downloadAndInstall(u));
+                } else {
+                    status.setText("已是最新版本 " + versionName());
+                }
+            });
+        }).start();
+    }
+
+    void downloadAndInstall(final String url) {
+        Toast.makeText(this, "下载中…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            try {
+                PackageInstaller pi = getPackageManager().getPackageInstaller();
+                PackageInstaller.SessionParams p =
+                        new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                int id = pi.createSession(p);
+                PackageInstaller.Session session = pi.openSession(id);
+                try (InputStream in = new URL(url).openStream();
+                     OutputStream out = session.openWrite("base.apk", 0, -1)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    session.fsync(out);
+                }
+                Intent i = new Intent(this, InstallReceiver.class);
+                PendingIntent pend = PendingIntent.getBroadcast(this, id, i, PendingIntent.FLAG_UPDATE_CURRENT);
+                session.commit(pend.getIntentSender());
+            } catch (Exception e) {
+                runOnUiThread(() -> Toast.makeText(this, "下载失败：" + e.getClass().getSimpleName(),
+                        Toast.LENGTH_SHORT).show());
+            }
+        }).start();
     }
 
     String versionName() {
@@ -689,14 +858,13 @@ public class MainActivity extends Activity {
         else if (nav == 2 || nav == 3) buildSettings();
         else if (nav == 4 && birth != null) buildSettings();
         else if (nav == 5) buildSettings();
+        else if (nav == 7 || nav == 8) buildSettings();
         else if (nav == 6) buildMain();
         else super.onBackPressed();
     }
 
     class BounceScrollView extends ScrollView {
-        float downY, lastY, excess;
-        int downScrollY;
-        boolean pulling;
+        float lastEventY, excess;
         ValueAnimator spring;
 
         BounceScrollView() {
@@ -716,45 +884,37 @@ public class MainActivity extends Activity {
 
         @Override
         public boolean onTouchEvent(MotionEvent ev) {
+            View c = getChildAt(0);
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    downY = ev.getY();
-                    downScrollY = getScrollY();
-                    pulling = false;
+                    lastEventY = ev.getY();
+                    excess = 0;
                     if (spring != null) spring.cancel();
+                    if (c != null) c.setTranslationY(0);
                     break;
                 case MotionEvent.ACTION_MOVE: {
-                    View c = getChildAt(0);
-                    if (c == null) break;
-                    int range = Math.max(0, c.getHeight() - getHeight());
-                    if (!pulling) {
-                        float d = ev.getY() - downY;
-                        if ((getScrollY() <= 0 && d > dp(10))
-                                || (range > 0 && getScrollY() >= range && d < -dp(10))) {
-                            pulling = true;
-                            lastY = ev.getY();
+                    float dy = ev.getY() - lastEventY;
+                    lastEventY = ev.getY();
+                    if (c != null) {
+                        int range = Math.max(0, c.getHeight() - getHeight());
+                        boolean outward = (getScrollY() <= 0 && dy > 0)
+                                || (range > 0 && getScrollY() >= range && dy < 0);
+                        if (outward) {
+                            float max = dp(60);
+                            excess += dy * 0.5f;
+                            if (excess > max) excess = max + (excess - max) * 0.25f;
+                            if (excess < -max) excess = -max + (excess + max) * 0.25f;
+                            c.setTranslationY(excess);
+                        } else if (excess != 0) {
                             excess = 0;
+                            c.setTranslationY(0);
                         }
-                    }
-                    if (pulling) {
-                        float dy = ev.getY() - lastY;
-                        lastY = ev.getY();
-                        float max = dp(62);
-                        excess += dy * 0.55f;
-                        if (excess > max) excess = max + (excess - max) * 0.28f;
-                        if (excess < -max) excess = -max + (excess + max) * 0.28f;
-                        c.setTranslationY(excess);
-                        return true;
                     }
                     break;
                 }
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
-                    if (pulling) {
-                        pulling = false;
-                        springBack();
-                        return true;
-                    }
+                    springBack();
                     break;
             }
             return super.onTouchEvent(ev);
