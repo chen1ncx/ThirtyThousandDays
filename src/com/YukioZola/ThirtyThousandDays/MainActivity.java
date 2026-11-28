@@ -2,6 +2,7 @@ package com.YukioZola.ThirtyThousandDays;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.util.Log;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
@@ -758,6 +759,7 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 err = e.getClass().getSimpleName();
             }
+            Log.d("3WU", "tag=" + tag + " url=" + url + " err=" + err);
             final String ftag = tag, furl = url, ferr = err;
             runOnUiThread(() -> {
                 if (ferr != null) {
