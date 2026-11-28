@@ -759,13 +759,16 @@ public class MainActivity extends Activity {
         sc.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             int vh = sc.getHeight();
             if (vh <= 0) return;
-            int rowH = Math.max(dp(38), (vh - dp(18)) / 3);
-            if (rowH == appliedH[0]) return;
-            appliedH[0] = rowH;
+            int usable = vh - dp(18);
+            int base = Math.max(dp(38), usable / 3);
+            int rem = Math.max(0, usable - base * 3);
+            int sig = base * 100 + rem;
+            if (sig == appliedH[0]) return;
+            appliedH[0] = sig;
             for (int i = 0; i < list.getChildCount(); i++) {
                 View row = list.getChildAt(i);
                 LinearLayout.LayoutParams rlp = (LinearLayout.LayoutParams) row.getLayoutParams();
-                rlp.height = rowH;
+                rlp.height = (i == 2) ? base + rem : base;
                 row.setLayoutParams(rlp);
             }
         });
