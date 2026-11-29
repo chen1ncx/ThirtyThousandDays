@@ -1367,8 +1367,13 @@ public class MainActivity extends Activity {
         save.setGravity(Gravity.CENTER);
         save.setBackground(round(pal.primary, 100));
         tap(save, () -> {
-            prefs.edit().putString(diaryKey(day), et.getText().toString().trim()).apply();
-            if (!et.getText().toString().trim().isEmpty()) unlockAch("diary");
+            String txt = et.getText().toString().trim();
+            if (txt.isEmpty()) {
+                prefs.edit().remove(diaryKey(day)).apply();
+            } else {
+                prefs.edit().putString(diaryKey(day), txt).apply();
+                unlockAch("diary");
+            }
             InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             if (imm != null) imm.hideSoftInputFromWindow(et.getWindowToken(), 0);
             buildMain();
