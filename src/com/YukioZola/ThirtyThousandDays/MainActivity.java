@@ -1,6 +1,7 @@
 package com.YukioZola.ThirtyThousandDays;
 
 import android.animation.ValueAnimator;
+import android.view.animation.AccelerateInterpolator;
 import android.app.Activity;
 import android.util.Log;
 import android.app.PendingIntent;
@@ -133,6 +134,15 @@ public class MainActivity extends Activity {
         prefs.edit().putInt("quote", quoteIdx).apply();
         palIdx = Math.max(0, Math.min(PALETTES.length - 1, prefs.getInt("theme", 0)));
         pal = PALETTES[palIdx];
+
+        int lastVer = prefs.getInt("lastVersionCode", -1);
+        int curVer = versionCode();
+        if (lastVer == -1) {
+            prefs.edit().putInt("lastVersionCode", curVer).apply();
+        } else if (curVer > lastVer) {
+            prefs.edit().putInt("lastVersionCode", curVer).apply();
+            unlockAch("update");
+        }
 
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
@@ -329,6 +339,7 @@ public class MainActivity extends Activity {
         head.addView(themeBtn);
 
         long days = dayNumber();
+        if (days > TOTAL) unlockAch("longevity");
         long remain = TOTAL - days;
         float pct = Math.min(1f, days / (float) TOTAL);
         int stage = stageIndex();
@@ -815,7 +826,11 @@ public class MainActivity extends Activity {
             sl.addView(rowItem("设备与交互", this::buildDevice), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
             sl.addView(rowItem("检查更新", this::buildUpdate), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
             sl.addView(rowItem("主题色", this::buildThemes), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
-            sl.addView(rowItem("赞赏", this::buildDonate), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
+            sl.addView(rowItem("成就", this::buildAchievements), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
+            sl.addView(rowItem("赞赏", () -> {
+                unlockAch("donate");
+                buildDonate();
+            }), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
             sl.addView(rowItem("关于", this::buildAbout), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
             listView = sl;
             final ScrollBar sb = new ScrollBar(sl);
@@ -834,7 +849,11 @@ public class MainActivity extends Activity {
             list.addView(rowItem("设备与交互", this::buildDevice), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
             list.addView(rowItem("检查更新", this::buildUpdate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
             list.addView(rowItem("主题色", this::buildThemes), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-            list.addView(rowItem("赞赏", this::buildDonate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+            list.addView(rowItem("成就", this::buildAchievements), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+            list.addView(rowItem("赞赏", () -> {
+                unlockAch("donate");
+                buildDonate();
+            }), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
             list.addView(rowItem("关于", this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
             sc.addView(list);
             listView = sc;
@@ -913,6 +932,65 @@ public class MainActivity extends Activity {
         View bottomSpace = new View(this);
         col.addView(bottomSpace, new LinearLayout.LayoutParams(1, 0, 1f));
         root.addView(col);
+    }
+
+    void buildAchievements() {
+        nav = 15;
+        root.removeAllViews();
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), dp(10));
+        col.addView(head("成就", "返回", this::buildSettings));
+
+        int got = 0;
+        for (String id : ACH_IDS) if (hasAch(id)) got++;
+        TextView sum = tv("已解锁 " + got + " / " + ACH_IDS.length, 10, MUTED, false);
+        col.addView(sum, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 12));
+
+        for (int i = 0; i < ACH_IDS.length; i++) {
+            boolean on = hasAch(ACH_IDS[i]);
+            LinearLayout card = column();
+            card.setPadding(dp(14), dp(10), dp(14), dp(10));
+            card.setBackground(round(CARD, 18));
+
+            LinearLayout top = row();
+            TextView name = tv(ACH_NAMES[i], 12, on ? TEXT : 0xFF6E7480, true);
+            TextView badge = tv(on ? "\u2713 已解锁" : "未解锁", on ? 10 : 9, on ? pal.primary : 0xFF4A4F5A, on);
+            top.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            top.addView(badge);
+            TextView desc = tv(ACH_DESC[i], 9, on ? 0xFFBFC5D2 : 0xFF5A5F6A, false);
+            desc.setLineSpacing(dp(1), 1f);
+            String when = "";
+            if (on) {
+                long at = prefs.getLong("ach_" + ACH_IDS[i] + "_at", 0);
+                if (at > 0) {
+                    LocalDate ld = java.time.Instant.ofEpochMilli(at)
+                            .atZone(java.time.ZoneId.systemDefault()).toLocalDate();
+                    when = "解锁于 " + ld.getYear() + "." + ld.getMonthValue() + "." + ld.getDayOfMonth();
+                }
+            }
+            TextView date = tv(when, 8.5f, 0xFF8A90A0, false);
+            card.addView(top);
+            card.addView(desc, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
+            if (on) card.addView(date, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
+            add(col, card, -1, 8);
+        }
+
+        TextView clear = tv("清除成就", 10, 0xFF8A90A0, false);
+        clear.setGravity(Gravity.CENTER);
+        clear.setPadding(0, dp(14), 0, dp(14));
+        tap(clear, () -> {
+            SharedPreferences.Editor ed = prefs.edit();
+            for (String id : ACH_IDS) ed.remove("ach_" + id).remove("ach_" + id + "_at");
+            ed.apply();
+            buildAchievements();
+        });
+        col.addView(clear, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 18));
+
+        sv.addView(col);
+        root.addView(sv);
     }
 
     void buildLicenses() {
@@ -1289,6 +1367,7 @@ public class MainActivity extends Activity {
         save.setBackground(round(pal.primary, 100));
         tap(save, () -> {
             prefs.edit().putString(diaryKey(day), et.getText().toString().trim()).apply();
+            if (!et.getText().toString().trim().isEmpty()) unlockAch("diary");
             InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
             if (imm != null) imm.hideSoftInputFromWindow(et.getWindowToken(), 0);
             buildMain();
@@ -1345,6 +1424,58 @@ public class MainActivity extends Activity {
         root.addView(col);
 
         checkUpdate(status, btn);
+    }
+
+    static final String[] ACH_IDS = {"longevity", "developer", "persist", "diary", "donate", "update"};
+    static final String[] ACH_NAMES = {"寿比南山", "试图打开开发者", "坚持不懈", "今天结束了", "富二代", "发现新功能"};
+    static final String[] ACH_DESC = {"人生超过 30000 天时解锁", "连续点击关于页图标 5 次", "连续点击关于页图标 10 下", "写下第一篇今日小日记", "点开赞赏页时解锁", "第一次更新应用后解锁"};
+    int iconTaps = 0;
+    long iconTapAt = 0;
+
+    boolean hasAch(String id) {
+        return prefs.getBoolean("ach_" + id, false);
+    }
+
+    void showAchievement(String name) {
+        final FrameLayout host = (FrameLayout) getWindow().getDecorView();
+        final LinearLayout pill = row();
+        pill.setBackground(round(0xFF20242C, 100));
+        pill.setPadding(dp(11), dp(6), dp(13), dp(6));
+
+        TextView label = tv("成就达成", 8, pal.primary, true);
+        TextView title = tv(name, 10.5f, TEXT, true);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tp.leftMargin = dp(8);
+        pill.addView(label);
+        pill.addView(title, tp);
+
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.RIGHT;
+        lp.topMargin = dp(8);
+        lp.rightMargin = dp(8);
+        host.addView(pill, lp);
+
+        pill.post(() -> {
+            final float out = pill.getWidth() + dp(16);
+            pill.setTranslationX(out);
+            pill.setAlpha(0f);
+            pill.animate().translationX(0f).alpha(1f).setDuration(260)
+                    .setInterpolator(new DecelerateInterpolator(1.6f))
+                    .withEndAction(() -> pill.postDelayed(() ->
+                            pill.animate().translationX(out).alpha(0f).setDuration(220)
+                                    .setInterpolator(new AccelerateInterpolator())
+                                    .withEndAction(() -> host.removeView(pill)).start(), 2300)).start();
+        });
+    }
+
+    void unlockAch(String id) {
+        if (hasAch(id)) return;
+        prefs.edit().putBoolean("ach_" + id, true)
+                .putLong("ach_" + id + "_at", System.currentTimeMillis()).apply();
+        showAchievement(ACH_NAMES[java.util.Arrays.asList(ACH_IDS).indexOf(id)]);
+        if (nav == 15) buildAchievements();
     }
 
     String diaryKey(LocalDate d) {
@@ -1480,6 +1611,14 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    int versionCode() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
     String versionName() {
         try {
             return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
@@ -1501,6 +1640,17 @@ public class MainActivity extends Activity {
 
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.mipmap.ic_launcher);
+        tap(icon, () -> {
+            long now = System.currentTimeMillis();
+            if (now - iconTapAt > 2000) iconTaps = 0;
+            iconTapAt = now;
+            int n = ++iconTaps;
+            if (n == 5) unlockAch("developer");
+            if (n >= 10) {
+                iconTaps = 0;
+                unlockAch("persist");
+            }
+        });
         col.addView(icon, lp(dp(48), dp(48), 4));
 
         TextView name = tv("3万天", 15, TEXT, true);
