@@ -6,6 +6,7 @@ import android.util.Log;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -108,6 +109,7 @@ public class MainActivity extends Activity {
     boolean roundScreen = false;
     boolean cdDeleting = false;
     int keepScrollY = -1;
+    static int pendingNav = 0;
 
     // picker state
     int pkY = 1995, pkM = 6, pkD = 15;
@@ -135,6 +137,12 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
         setContentView(root);
+
+        if (pendingNav == 13) {
+            pendingNav = 0;
+            buildDevice();
+            return;
+        }
 
 
         int shape = prefs.getInt("shape", 0);
@@ -257,7 +265,7 @@ public class MainActivity extends Activity {
         return p;
     }
 
-    void add(LinearLayout parent, View v, int hDp, int topDp) {
+    void add(ViewGroup parent, View v, int hDp, int topDp) {
         parent.addView(v, lp(ViewGroup.LayoutParams.MATCH_PARENT, hDp, topDp));
     }
 
@@ -306,7 +314,7 @@ public class MainActivity extends Activity {
         sv.setVerticalScrollBarEnabled(false);
 
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(10), sidePad(), dp(26));
+        col.setPadding(sidePad(), topPad(10), sidePad(), 0);
 
         // header
         LinearLayout head = row();
@@ -561,6 +569,7 @@ public class MainActivity extends Activity {
         add(col, statsCard, -1, 8);
         add(col, cdCard, -1, 8);
         add(col, foot, -1, 12);
+        add(col, new View(this), dp(2), 0);
 
         sv.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(sv);
@@ -596,7 +605,7 @@ public class MainActivity extends Activity {
         root.removeAllViews();
         boolean detected = detectedRound();
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(8), sidePad(), dp(10));
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.addView(head("屏幕形状", "返回", this::buildSettings));
 
         int mode = prefs.getInt("shape", 0);
@@ -658,7 +667,7 @@ public class MainActivity extends Activity {
         sv.setVerticalScrollBarEnabled(false);
         sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(8), sidePad(), dp(12));
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
 
         TextView brand = tv("3万天", 10, MUTED, true);
@@ -778,64 +787,124 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    @Override
+    protected void attachBaseContext(Context base) {
+        try {
+            float sc = base.getSharedPreferences("days3w", MODE_PRIVATE).getFloat("uiScale", 1f);
+            if (sc != 1f) {
+                Configuration c = new Configuration(base.getResources().getConfiguration());
+                c.densityDpi = Math.round(c.densityDpi * sc);
+                base = base.createConfigurationContext(c);
+            }
+        } catch (Exception ignored) {
+        }
+        super.attachBaseContext(base);
+    }
+
     void buildSettings() {
         nav = 1;
         root.removeAllViews();
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(8), sidePad(), dp(6));
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.addView(head("设置", "完成", this::buildMain));
+        View listView;
+        final ScrollBar[] sbHolder = {null};
+        if (roundScreen) {
+            ScalingList sl = new ScalingList();
+            sl.addView(rowItem("修改生日日期", this::buildPicker), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
+            sl.addView(rowItem("设备与交互", this::buildDevice), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
+            sl.addView(rowItem("检查更新", this::buildUpdate), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
+            sl.addView(rowItem("主题色", this::buildThemes), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
+            sl.addView(rowItem("赞赏", this::buildDonate), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
+            sl.addView(rowItem("关于", this::buildAbout), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
+            listView = sl;
+            final ScrollBar sb = new ScrollBar(sl);
+            sl.indicator = sb;
+            sbHolder[0] = sb;
+            final ScalingList slRef = sl;
+            final FrameLayout.LayoutParams sbLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            root.addView(sb, sbLp);
+        } else {
+            ScrollView sc = new ScrollView(this);
+            sc.setVerticalScrollBarEnabled(false);
+            sc.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            LinearLayout list = column();
+            list.addView(rowItem("修改生日日期", this::buildPicker), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+            list.addView(rowItem("设备与交互", this::buildDevice), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+            list.addView(rowItem("检查更新", this::buildUpdate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+            list.addView(rowItem("主题色", this::buildThemes), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+            list.addView(rowItem("赞赏", this::buildDonate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+            list.addView(rowItem("关于", this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+            sc.addView(list);
+            listView = sc;
+            final ScrollBar sb2 = new ScrollBar(sc);
+            sbHolder[0] = sb2;
+            root.addView(sb2, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            sc.getViewTreeObserver().addOnScrollChangedListener(sb2::bump);
+        }
+        col.addView(listView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (sbHolder[0] != null) root.bringChildToFront(sbHolder[0]);
+    }
+
+    void buildDevice() {
+        nav = 13;
+        root.removeAllViews();
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
+        col.addView(head("设备与交互", "返回", this::buildSettings));
         ScrollView sc = new ScrollView(this);
         sc.setVerticalScrollBarEnabled(false);
         sc.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout list = column();
-        list.addView(rowItem("修改生日日期", this::buildPicker), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
         list.addView(rowItem("切换屏幕形状", this::buildShape), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-        list.addView(rowItem("检查更新", this::buildUpdate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-        list.addView(rowItem("主题色", this::buildThemes), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-        list.addView(rowItem("赞赏", this::buildDonate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-        list.addView(rowItem("关于", this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+        list.addView(scaleRow(), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
         sc.addView(list);
         col.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
 
-        final ScrollBar sb = new ScrollBar(sc);
-        final FrameLayout.LayoutParams sbLp = new FrameLayout.LayoutParams(dp(4), dp(58));
-        sbLp.gravity = Gravity.RIGHT | Gravity.TOP;
-        sbLp.rightMargin = dp(3);
-        root.addView(sb, sbLp);
-        final int[] appliedH = {0};
-        sc.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int vh = sc.getHeight();
-            if (vh <= 0) return;
-            int usable = vh - dp(18);
-            int base = Math.max(dp(38), usable / 3);
-            int rem = Math.max(0, usable - base * 3);
-            int sig = base * 100 + rem;
-            if (sig == appliedH[0]) return;
-            appliedH[0] = sig;
-            for (int i = 0; i < list.getChildCount(); i++) {
-                View row = list.getChildAt(i);
-                LinearLayout.LayoutParams rlp = (LinearLayout.LayoutParams) row.getLayoutParams();
-                rlp.height = (i == 2) ? base + rem : base;
-                row.setLayoutParams(rlp);
-            }
-        });
+    View scaleRow() {
+        LinearLayout r = row();
+        r.setBackground(round(CARD, 20));
+        r.setPadding(dp(14), 0, dp(8), 0);
+        TextView t = tv("应用大小", 11.5f, TEXT, true);
+        t.setSingleLine(true);
+        t.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        sc.post(() -> {
-            int[] rl = new int[2], sl = new int[2];
-            root.getLocationOnScreen(rl);
-            sc.getLocationOnScreen(sl);
-            sbLp.topMargin = (sl[1] - rl[1]) + (sc.getHeight() - sb.getHeight()) / 2;
-            sb.setLayoutParams(sbLp);
-        });
-        sc.getViewTreeObserver().addOnScrollChangedListener(sb::invalidate);
+        final float cur = prefs.getFloat("uiScale", 1f);
+        final TextView val = tv(Math.round(cur * 100) + "%", 11, pal.primary, true);
+        val.setGravity(Gravity.CENTER);
+        val.setSingleLine(true);
+
+        TextView minus = tv("\u2212", 15, TEXT, true);
+        minus.setGravity(Gravity.CENTER);
+        TextView plus = tv("+", 15, TEXT, true);
+        plus.setGravity(Gravity.CENTER);
+
+        tap(minus, () -> setScale(Math.max(0.75f, cur - 0.05f)));
+        tap(plus, () -> setScale(Math.min(1.35f, cur + 0.05f)));
+
+        r.addView(t);
+        r.addView(minus, new LinearLayout.LayoutParams(dp(26), ViewGroup.LayoutParams.MATCH_PARENT));
+        r.addView(val, new LinearLayout.LayoutParams(dp(42), ViewGroup.LayoutParams.MATCH_PARENT));
+        r.addView(plus, new LinearLayout.LayoutParams(dp(26), ViewGroup.LayoutParams.MATCH_PARENT));
+        return r;
+    }
+
+    void setScale(float v) {
+        prefs.edit().putFloat("uiScale", v).apply();
+        pendingNav = 13;
+        recreate();
     }
 
     void buildThemes() {
         nav = 2;
         root.removeAllViews();
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(12), sidePad(), dp(8));
+        col.setPadding(sidePad(), topPad(12), sidePad(), 0);
         col.addView(head("主题色", "返回", this::buildSettings));
         View topSpace = new View(this);
         col.addView(topSpace, new LinearLayout.LayoutParams(1, 0, 1f));
@@ -846,6 +915,55 @@ public class MainActivity extends Activity {
         root.addView(col);
     }
 
+    void buildLicenses() {
+        nav = 14;
+        root.removeAllViews();
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
+        col.addView(head("开放源代码许可", "返回", this::buildAbout));
+
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout body = column();
+
+        TextView t1 = tv("项目许可", 11, pal.primary, true);
+        body.addView(t1, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        TextView mit = tv("3万天 · MIT License\n\n"
+                + "Copyright (c) 2026 YukioZola\n\n"
+                + "Permission is hereby granted, free of charge, to any person obtaining a copy "
+                + "of this software and associated documentation files (the \"Software\"), to deal "
+                + "in the Software without restriction, including without limitation the rights "
+                + "to use, copy, modify, merge, publish, distribute, sublicense, and/or sell "
+                + "copies of the Software, and to permit persons to whom the Software is "
+                + "furnished to do so, subject to the following conditions:\n\n"
+                + "The above copyright notice and this permission notice shall be included in all "
+                + "copies or substantial portions of the Software.\n\n"
+                + "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR "
+                + "IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, "
+                + "FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE "
+                + "AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER "
+                + "LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, "
+                + "OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE "
+                + "SOFTWARE.", 8.5f, 0xFFBFC5D2, false);
+        mit.setLineSpacing(dp(2), 1f);
+        body.addView(mit, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
+
+        TextView t2 = tv("第三方组件", 11, pal.primary, true);
+        body.addView(t2, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 14));
+        TextView third = tv("本应用不捆绑任何第三方库，界面全部基于 Android 平台原生 API 绘制。\n\n"
+                + "Android 平台组件\nApache License 2.0\n© The Android Open Source Project\n\n"
+                + "「历史上的今天」数据\n来自开源项目 60s（github.com/vikiboss/60s），按其仓库许可使用。\n\n"
+                + "完整源码与许可文件：\ngithub.com/chen1ncx/ThirtyThousandDays", 8.5f, 0xFFBFC5D2, false);
+        third.setLineSpacing(dp(2), 1f);
+        body.addView(third, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
+        body.addView(new View(this), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(16), 0));
+
+        sv.addView(body);
+        col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
     void buildCalendar() {
         nav = 9;
         root.removeAllViews();
@@ -854,7 +972,7 @@ public class MainActivity extends Activity {
         final int[] ym = {nowYear, nowMonth};
 
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(8), sidePad(), dp(6));
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.addView(head("日历", "返回", this::buildMain));
 
         LinearLayout monthRow = row();
@@ -984,7 +1102,7 @@ public class MainActivity extends Activity {
         final int month = date.getMonthValue();
         final int day = date.getDayOfMonth();
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(8), sidePad(), dp(6));
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.addView(head(month + " 月 " + day + " 日", "返回", this::buildCalendar));
 
         LinearLayout journal = column();
@@ -1076,7 +1194,7 @@ public class MainActivity extends Activity {
         nav = 11;
         root.removeAllViews();
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(8), sidePad(), dp(6));
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.addView(head("新倒数日", "返回", this::buildMain));
 
         ScrollView sv = new ScrollView(this);
@@ -1108,8 +1226,16 @@ public class MainActivity extends Activity {
                 () -> { d[1] = d[1] == 12 ? 1 : d[1] + 1; tvM.setText(d[1] + " 月"); }),
                 lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(42), 6));
         body.addView(pickerRow("日", tvD,
-                () -> { d[2] = d[2] == 1 ? 28 : d[2] - 1; tvD.setText(d[2] + " 日"); },
-                () -> { d[2] = d[2] == 28 ? 1 : d[2] + 1; tvD.setText(d[2] + " 日"); }),
+                () -> {
+                    int maxD = LocalDate.of(d[0], d[1], 1).lengthOfMonth();
+                    d[2] = d[2] <= 1 ? maxD : d[2] - 1;
+                    tvD.setText(d[2] + " 日");
+                },
+                () -> {
+                    int maxD = LocalDate.of(d[0], d[1], 1).lengthOfMonth();
+                    d[2] = d[2] >= maxD ? 1 : d[2] + 1;
+                    tvD.setText(d[2] + " 日");
+                }),
                 lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(42), 6));
 
         TextView save = tv("添加", 13, ON_PRIMARY, true);
@@ -1143,7 +1269,7 @@ public class MainActivity extends Activity {
         nav = 12;
         root.removeAllViews();
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(8), sidePad(), dp(8));
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.addView(head(day.getMonthValue() + " 月 " + day.getDayOfMonth() + " 日", "返回", () -> buildHistory(day)));
 
         final EditText et = new EditText(this);
@@ -1176,14 +1302,13 @@ public class MainActivity extends Activity {
         nav = 7;
         root.removeAllViews();
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(8), sidePad(), dp(12));
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.addView(head("赞赏", "返回", this::buildSettings));
 
         TextView l1 = tv("赞助开发者", 13, TEXT, true);
         l1.setGravity(Gravity.CENTER);
-        TextView l2 = tv("打赏多少随意", 10, pal.primary, true);
-        l2.setGravity(Gravity.CENTER);
+
         TextView l3 = tv("你的支持会用于继续维护这个应用", 8, MUTED, false);
         l3.setGravity(Gravity.CENTER);
 
@@ -1193,7 +1318,6 @@ public class MainActivity extends Activity {
         qr.setPadding(dp(4), dp(4), dp(4), dp(4));
 
         col.addView(l1, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 10));
-        col.addView(l2, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
         col.addView(qr, lp(dp(96), dp(96), 10));
         col.addView(l3, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
         root.addView(col);
@@ -1203,7 +1327,7 @@ public class MainActivity extends Activity {
         nav = 8;
         root.removeAllViews();
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(8), sidePad(), dp(12));
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.addView(head("检查更新", "返回", this::buildSettings));
 
         TextView cur = tv("当前版本 " + versionName(), 10, MUTED, false);
@@ -1371,7 +1495,7 @@ public class MainActivity extends Activity {
         sv.setVerticalScrollBarEnabled(false);
         sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout col = column();
-        col.setPadding(sidePad(), topPad(8), sidePad(), dp(10));
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
         col.addView(head("关于", "返回", this::buildSettings));
 
@@ -1396,6 +1520,7 @@ public class MainActivity extends Activity {
         col.addView(desc, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
         col.addView(author, lp(ViewGroup.LayoutParams.WRAP_CONTENT, -1, 10));
         col.addView(credit, lp(ViewGroup.LayoutParams.WRAP_CONTENT, -1, 4));
+        col.addView(rowItem("开放源代码许可", this::buildLicenses), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 12));
 
         sv.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(sv);
@@ -1556,49 +1681,321 @@ public class MainActivity extends Activity {
         }
     }
 
+    class ScalingList extends ViewGroup {
+        final int gap;
+        View indicator;
+        float offset = 0f, lastY, downY;
+        boolean dragging;
+        ValueAnimator anim;
+        VelocityTracker vt;
+        int contentH = 0;
+
+        ScalingList() {
+            this(dp(6));
+        }
+
+        ScalingList(int gapPx) {
+            super(MainActivity.this);
+            this.gap = gapPx;
+            setClipChildren(false);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int w = MeasureSpec.getSize(widthSpec);
+            int wm = MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY);
+            int total = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                ViewGroup.LayoutParams lp = c.getLayoutParams();
+                int hm = lp != null && lp.height > 0
+                        ? MeasureSpec.makeMeasureSpec(lp.height, MeasureSpec.EXACTLY)
+                        : MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+                c.measure(wm, hm);
+                total += c.getMeasuredHeight() + gap;
+            }
+            contentH = total;
+            setMeasuredDimension(w, MeasureSpec.getSize(heightSpec));
+        }
+
+        int contentHeight() {
+            return contentH;
+        }
+
+        int maxOffset() {
+            return Math.max(0, contentHeight() - getHeight());
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int w = r - l;
+            int y = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                int h = c.getMeasuredHeight();
+                c.layout(0, y, w, y + h);
+                y += h + gap;
+            }
+            applyTransform();
+        }
+
+        @Override
+        protected void onAttachedToWindow() {
+            super.onAttachedToWindow();
+            for (int i = 0; i < getChildCount(); i++) {
+                getChildAt(i).setLayerType(LAYER_TYPE_HARDWARE, null);
+            }
+        }
+
+        void applyTransform() {
+            int h = getHeight();
+            if (h <= 0) return;
+            float half = h / 2f;
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                c.setTranslationY(-offset);
+                float cy = c.getTop() + c.getHeight() / 2f - offset;
+                float d = Math.min(1f, Math.abs(cy - half) / half);
+                float scale = 1f - 0.16f * d;
+                c.setScaleX(scale);
+                c.setScaleY(scale);
+                c.setAlpha(1f - 0.55f * d);
+            }
+            if (indicator instanceof ScrollBar) ((ScrollBar) indicator).bump();
+            else if (indicator != null) indicator.postInvalidateOnAnimation();
+        }
+
+        float stopFor(int index) {
+            View c = getChildAt(index);
+            if (c == null) return offset;
+            return c.getTop() + c.getHeight() / 2f - getHeight() / 2f;
+        }
+
+        void snap(float velocityPxPerSec) {
+            // fling: project where inertia would carry us, snap to nearest item there
+            float projected = offset - velocityPxPerSec * 0.18f;
+            projected = Math.max(0, Math.min(maxOffset(), projected));
+            int n = getChildCount();
+            int best = 0;
+            float bestD = Float.MAX_VALUE;
+            for (int i = 0; i < n; i++) {
+                float st = Math.max(0, Math.min(maxOffset(), stopFor(i)));
+                float d = Math.abs(st - projected);
+                if (d < bestD) {
+                    bestD = d;
+                    best = i;
+                }
+            }
+            float target = Math.max(0, Math.min(maxOffset(), stopFor(best)));
+            float dist = Math.abs(target - offset);
+            long dur = Math.max(220, Math.min(520, (long) (180 + dist * 0.9f)));
+            if (anim != null) anim.cancel();
+            anim = ValueAnimator.ofFloat(offset, target);
+            anim.setDuration(dur);
+            anim.setInterpolator(new DecelerateInterpolator(2.2f));
+            anim.addUpdateListener(a -> {
+                offset = (float) a.getAnimatedValue();
+                applyTransform();
+            });
+            anim.start();
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            if (vt != null) vt.addMovement(ev);
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                downY = ev.getY();
+                lastY = ev.getY();
+                dragging = false;
+                if (anim != null) anim.cancel();
+                if (vt != null) vt.recycle();
+                vt = VelocityTracker.obtain();
+                vt.addMovement(ev);
+            } else if (ev.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                if (!dragging && Math.abs(ev.getY() - downY) > dp(3)) {
+                    dragging = true;
+                    lastY = ev.getY();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (vt != null) vt.addMovement(ev);
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_MOVE: {
+                    float dy = ev.getY() - lastY;
+                    lastY = ev.getY();
+                    float max = maxOffset();
+                    offset -= dy;
+                    if (offset < 0) offset = offset * 0.35f;
+                    if (offset > max) offset = max + (offset - max) * 0.35f;
+                    offset = Math.max(-dp(24), Math.min(max + dp(24), offset));
+                    applyTransform();
+                    return true;
+                }
+                case MotionEvent.ACTION_UP: {
+                    float v = 0f;
+                    if (vt != null) {
+                        vt.computeCurrentVelocity(1000);
+                        v = vt.getYVelocity();
+                        vt.recycle();
+                        vt = null;
+                    }
+                    snap(v);
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL:
+                    if (vt != null) {
+                        vt.recycle();
+                        vt = null;
+                    }
+                    snap(0f);
+                    return true;
+            }
+            return true;
+        }
+    }
+
     class ScrollBar extends View {
         final ScrollView sv;
+        final ScalingList sl;
         final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final RectF rect = new RectF();
         float shownPos = -1f, velocity = 0f;
+        float shownSize = -1f;
+        float alpha = 0f;
+        long lastBump = 0;
 
         ScrollBar(ScrollView sv) {
             super(MainActivity.this);
             this.sv = sv;
+            this.sl = null;
+        }
+
+        ScrollBar(ScalingList sl) {
+            super(MainActivity.this);
+            this.sl = sl;
+            this.sv = null;
+        }
+
+        void bump() {
+            lastBump = System.currentTimeMillis();
+            postInvalidateOnAnimation();
+        }
+
+        void springTo(float target) {
+            if (shownPos < 0) shownPos = target;
+            velocity += (target - shownPos) * 0.32f;
+            velocity *= 0.55f;
+            shownPos += velocity;
         }
 
         @Override
         protected void onDraw(Canvas canvas) {
-            View child = sv.getChildAt(0);
-            if (child == null) return;
-            int content = child.getHeight();
-            int viewport = sv.getHeight();
-            if (viewport <= 0 || content <= viewport) return;
-
-            float w = getWidth(), h = getHeight(), r = w / 2f;
-            float thumbH = dp(26);
-            float maxScroll = content - viewport;
-            float target = maxScroll <= 0 ? 0 : Math.min(1f, Math.max(0f, sv.getScrollY() / maxScroll));
-            if (shownPos < 0) shownPos = target;
-            velocity += (target - shownPos) * 0.30f;
-            velocity *= 0.58f;
-            shownPos += velocity;
-            if (Math.abs(target - shownPos) > 0.0004f || Math.abs(velocity) > 0.0004f) {
-                postInvalidateOnAnimation();
+            int content, viewport;
+            float target;
+            if (sl != null) {
+                content = sl.contentHeight();
+                viewport = sl.getHeight();
+                if (viewport <= 0 || content <= viewport) return;
+                float maxOff = sl.maxOffset();
+                target = maxOff <= 0 ? 0 : Math.min(1f, Math.max(0f, sl.offset / maxOff));
             } else {
-                shownPos = target;
-                velocity = 0f;
+                View child = sv.getChildAt(0);
+                if (child == null) return;
+                content = child.getHeight();
+                viewport = sv.getHeight();
+                if (viewport <= 0 || content <= viewport) return;
+                float maxScroll = content - viewport;
+                target = maxScroll <= 0 ? 0 : Math.min(1f, Math.max(0f, sv.getScrollY() / maxScroll));
             }
+
+            float sizeFrac = Math.min(1f, viewport / (float) content);
+            springTo(target);
+            if (shownSize < 0) shownSize = sizeFrac;
+            shownSize += (sizeFrac - shownSize) * 0.25f;
+
+            boolean show = System.currentTimeMillis() - lastBump < 2000;
+            float alphaTarget = show ? 1f : 0f;
+            alpha += (alphaTarget - alpha) * (show ? 0.35f : 0.10f);
+
+            boolean moving = Math.abs(target - shownPos) > 0.0004f
+                    || Math.abs(velocity) > 0.0004f
+                    || Math.abs(sizeFrac - shownSize) > 0.002f
+                    || Math.abs(alphaTarget - alpha) > 0.01f;
+            if (moving) {
+                postInvalidateOnAnimation();
+            } else if (show) {
+                long untilFade = 2000 - (System.currentTimeMillis() - lastBump) + 40;
+                postInvalidateDelayed(Math.max(60, untilFade));
+            }
+
+            if (alpha < 0.02f) return;
+
             float pos = Math.min(1f, Math.max(0f, shownPos));
-            float top = (h - thumbH) * pos;
+            float start = pos * (1f - shownSize);
 
-            p.setColor(0x26FFFFFF);
-            rect.set(0, 0, w, h);
-            canvas.drawRoundRect(rect, r, r, p);
+            if (sl != null) {
+                drawCurved(canvas, getWidth(), getHeight(), start, shownSize);
+            } else {
+                drawStraight(canvas, getWidth(), getHeight(), start, shownSize);
+            }
+        }
 
-            p.setColor(pal.primary);
-            rect.set(0, top, w, top + thumbH);
-            canvas.drawRoundRect(rect, r, r, p);
+        int trackColor() {
+            int a = (int) (0x4D * alpha);
+            return (a << 24) | 0xFFFFFF;
+        }
+
+        int thumbColor() {
+            int a = (int) (0xC6 * alpha);
+            return (a << 24) | 0xC6C6C7;
+        }
+
+        // androidx.wear.compose.material drawStraightIndicator, verbatim geometry
+        void drawStraight(Canvas canvas, float w, float h, float start, float size) {
+            float padPx = dp(2), widthPx = dp(4), heightPx = dp(50);
+            float x = w - padPx - widthPx / 2f;
+            float top = (h - heightPx) / 2f;
+            float bottom = top + heightPx;
+
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeWidth(widthPx);
+
+            p.setColor(trackColor());
+            canvas.drawLine(x, top, x, bottom, p);
+
+            p.setColor(thumbColor());
+            canvas.drawLine(x, top + (bottom - top) * start,
+                    x, top + (bottom - top) * (start + size), p);
+            p.setStyle(Paint.Style.FILL);
+        }
+
+        // androidx.wear.compose.material drawCurvedIndicator, verbatim geometry
+        void drawCurved(Canvas canvas, float w, float h, float start, float size) {
+            float padPx = dp(2), widthPx = dp(4), heightPx = dp(50);
+            float diameter = Math.max(w, h);
+            float usableHalf = diameter / 2f - padPx;
+            float sweep = (float) Math.toDegrees(2 * Math.asin(Math.min(1, (heightPx / 2f) / usableHalf)));
+
+            float arcW = diameter - 2 * padPx - widthPx;
+            float left = w - diameter + padPx + widthPx / 2f;
+            float top = (h - diameter) / 2f + padPx + widthPx / 2f;
+            RectF arc = new RectF(left, top, left + arcW, top + arcW);
+
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeWidth(widthPx);
+
+            p.setColor(trackColor());
+            canvas.drawArc(arc, -sweep / 2f, sweep, false, p);
+
+            p.setColor(thumbColor());
+            canvas.drawArc(arc, sweep * (-0.5f + start), sweep * size, false, p);
+            p.setStyle(Paint.Style.FILL);
         }
     }
 
