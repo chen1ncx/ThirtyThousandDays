@@ -146,6 +146,8 @@ public class MainActivity extends Activity {
 
         root = new FrameLayout(this);
         root.setBackgroundColor(BG);
+        root.setHapticFeedbackEnabled(false);
+        root.setSoundEffectsEnabled(false);
         setContentView(root);
 
         if (pendingNav == 13) {
@@ -281,10 +283,7 @@ public class MainActivity extends Activity {
 
     void tap(View v, Runnable r) {
         v.setClickable(true);
-        v.setOnClickListener(x -> {
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-            r.run();
-        });
+        v.setOnClickListener(x -> r.run());
     }
 
     void show() {
@@ -1151,8 +1150,10 @@ public class MainActivity extends Activity {
                 p.setColor(isToday ? ON_PRIMARY : (ci == 0 || ci == 6 ? 0xFF8C909C : TEXT));
                 c.drawText(String.valueOf(d), cx, cy + sp(3.6f), p);
                 if (marked.contains(d)) {
-                    p.setColor(pal.primary);
-                    c.drawCircle(cx, cy + rh * 0.36f, Math.max(dp(1.2f), rh * 0.07f), p);
+                    float dotY = cy - rh * 0.29f;
+                    float dotR = Math.max(dp(1.2f), rh * 0.07f);
+                    p.setColor(isToday ? 0xFFFFFFFF : pal.primary);
+                    c.drawCircle(cx, dotY, dotR, p);
                 }
             }
         }
@@ -1418,12 +1419,16 @@ public class MainActivity extends Activity {
         btn.setVisibility(View.GONE);
         tap(btn, () -> btn.setEnabled(true));
 
+        final Bar prog = new Bar(pal.primary, pal.c2, dp(6), 0x22FFFFFF, 0f);
+        prog.setVisibility(View.GONE);
+
         col.addView(cur, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 16));
         col.addView(status, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        col.addView(prog, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(6), 10));
         col.addView(btn, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 14));
         root.addView(col);
 
-        checkUpdate(status, btn);
+        checkUpdate(status, btn, prog);
     }
 
     static final String[] ACH_IDS = {"longevity", "developer", "persist", "diary", "donate", "update"};
@@ -1529,7 +1534,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    void checkUpdate(final TextView status, final TextView btn) {
+    void checkUpdate(final TextView status, final TextView btn, final Bar prog) {
         new Thread(() -> {
             String tag = null, url = null, err = null;
             try {
@@ -1577,7 +1582,7 @@ public class MainActivity extends Activity {
                     status.setText("发现新版本 " + latest);
                     btn.setVisibility(View.VISIBLE);
                     final String u = furl;
-                    btn.setOnClickListener(v -> downloadAndInstall(u));
+                    btn.setOnClickListener(v -> downloadAndInstall(u, status, btn, prog));
                 } else {
                     status.setText("已是最新版本 " + versionName());
                 }
@@ -1585,28 +1590,67 @@ public class MainActivity extends Activity {
         }).start();
     }
 
-    void downloadAndInstall(final String url) {
-        Toast.makeText(this, "下载中…", Toast.LENGTH_SHORT).show();
+    void downloadAndInstall(final String url, final TextView status, final TextView btn, final Bar prog) {
+        runOnUiThread(() -> {
+            status.setText("正在下载…");
+            btn.setEnabled(false);
+            btn.setText("下载中");
+            prog.setVisibility(View.VISIBLE);
+            prog.pct = 0f;
+            prog.invalidate();
+        });
         new Thread(() -> {
             try {
                 PackageInstaller pi = getPackageManager().getPackageInstaller();
                 PackageInstaller.SessionParams p =
                         new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                c.setRequestProperty("User-Agent", "3wantian");
+                c.setConnectTimeout(10000);
+                c.setReadTimeout(15000);
+                long total = c.getContentLength();
                 int id = pi.createSession(p);
                 PackageInstaller.Session session = pi.openSession(id);
-                try (InputStream in = new URL(url).openStream();
-                     OutputStream out = session.openWrite("base.apk", 0, -1)) {
+                long done = 0;
+                int lastPct = -1;
+                try (InputStream in = c.getInputStream();
+                     OutputStream out = session.openWrite("base.apk", 0, total > 0 ? total : -1)) {
                     byte[] buf = new byte[8192];
                     int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    while ((n = in.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        done += n;
+                        if (total > 0) {
+                            int pct = (int) (done * 100 / total);
+                            if (pct != lastPct) {
+                                lastPct = pct;
+                                final float f = Math.min(1f, done / (float) total);
+                                final int pp = pct;
+                                runOnUiThread(() -> {
+                                    prog.pct = f;
+                                    prog.invalidate();
+                                    status.setText("正在下载 " + pp + "%");
+                                });
+                            }
+                        }
+                    }
                     session.fsync(out);
                 }
+                runOnUiThread(() -> {
+                    status.setText("下载完成，正在安装…");
+                    prog.setVisibility(View.GONE);
+                    btn.setText("安装中");
+                });
                 Intent i = new Intent(this, InstallReceiver.class);
                 PendingIntent pend = PendingIntent.getBroadcast(this, id, i, PendingIntent.FLAG_UPDATE_CURRENT);
                 session.commit(pend.getIntentSender());
             } catch (Exception e) {
-                runOnUiThread(() -> Toast.makeText(this, "下载失败：" + e.getClass().getSimpleName(),
-                        Toast.LENGTH_SHORT).show());
+                runOnUiThread(() -> {
+                    status.setText("下载失败：" + e.getClass().getSimpleName());
+                    prog.setVisibility(View.GONE);
+                    btn.setEnabled(true);
+                    btn.setText("重试");
+                });
             }
         }).start();
     }
@@ -2189,7 +2233,6 @@ public class MainActivity extends Activity {
                 int rw = (int) (e.getY() / (getHeight() / 2f));
                 if (c >= 0 && c < 3 && rw >= 0 && rw < 2) {
                     int i = rw * 3 + c;
-                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                     palIdx = i;
                     pal = PALETTES[i];
                     prefs.edit().putInt("theme", i).apply();
