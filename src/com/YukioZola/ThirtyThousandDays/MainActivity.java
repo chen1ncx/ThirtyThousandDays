@@ -15,6 +15,8 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PathMeasure;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
@@ -108,6 +110,28 @@ public class MainActivity extends Activity {
     boolean wasStopped = false;
     boolean animateIn = true;
     boolean roundScreen = false;
+    final java.util.ArrayList<String> logs = new java.util.ArrayList<>();
+
+    void log(String tag, String msg) {
+        try {
+            String t = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                    .format(new java.util.Date());
+            logs.add(t + " " + tag + ": " + msg);
+            while (logs.size() > 150) logs.remove(0);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    String logsText() {
+        StringBuilder sb = new StringBuilder();
+        for (String l : logs) sb.append(l).append('\n');
+        return sb.toString();
+    }
+
+    FrameLayout settingsCache;
+    ScrollView settingsSv;
+    ScalingList settingsSl;
+    int settingsScrollY = 0;
     boolean cdDeleting = false;
     int keepScrollY = -1;
     static int pendingNav = 0;
@@ -159,6 +183,31 @@ public class MainActivity extends Activity {
 
         int shape = prefs.getInt("shape", 0);
         roundScreen = shape == 1 || (shape == 0 && detectedRound());
+        if (roundScreen) unlockAch("roundy");
+
+        if (birth != null) {
+            LocalDate now0 = LocalDate.now();
+            if (birth.getMonthValue() == now0.getMonthValue()
+                    && birth.getDayOfMonth() == now0.getDayOfMonth()) {
+                unlockAch("birthday");
+            }
+        }
+
+        log("app", "启动 " + versionName() + " (" + versionCode() + ")");
+        log("app", "设备 " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+                + " / Android " + android.os.Build.VERSION.RELEASE);
+        log("app", "屏幕 " + screenRes() + " " + densityStr()
+                + " " + (roundScreen ? "圆" : "方"));
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            log("crash", e.getClass().getSimpleName() + ": " + e.getMessage());
+            StringBuilder sb = new StringBuilder();
+            for (StackTraceElement el : e.getStackTrace()) {
+                sb.append("    at ").append(el).append('\n');
+                if (sb.length() > 1200) break;
+            }
+            log("crash", sb.toString());
+            prefs.edit().putString("lastCrash", logsText()).apply();
+        });
 
         String b = prefs.getString("birth", null);
         if (b != null) {
@@ -229,15 +278,40 @@ public class MainActivity extends Activity {
     }
 
     float sp(float v) {
-        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, getResources().getDisplayMetrics());
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v * typeScale(),
+                getResources().getDisplayMetrics());
+    }
+
+    static final float TYPE_SCALE = 0.95f;
+    Typeface pixelFace;
+
+    float typeScale() {
+        boolean mc = prefs != null && prefs.getBoolean("mcFont", false);
+        return mc ? 1.045f : TYPE_SCALE;
+    }
+
+    Typeface uiTypeface(boolean medium) {
+        if (prefs != null && prefs.getBoolean("mcFont", false)) {
+            if (pixelFace == null) {
+                try {
+                    pixelFace = getResources().getFont(R.font.pixel);
+                } catch (Throwable t) {
+                    pixelFace = Typeface.MONOSPACE;
+                }
+            }
+            return pixelFace;
+        }
+        return medium
+                ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                : Typeface.create("sans-serif", Typeface.NORMAL);
     }
 
     TextView tv(String s, float sizeSp, int color, boolean medium) {
         TextView t = new TextView(this);
         t.setText(s);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp * typeScale());
         t.setTextColor(color);
-        if (medium) t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setTypeface(uiTypeface(medium));
         return t;
     }
 
@@ -281,9 +355,17 @@ public class MainActivity extends Activity {
         parent.addView(v, lp(ViewGroup.LayoutParams.MATCH_PARENT, hDp, topDp));
     }
 
-    void tap(View v, Runnable r) {
+    void tap(View v, final Runnable r) {
         v.setClickable(true);
-        v.setOnClickListener(x -> r.run());
+        v.setOnClickListener(x -> {
+            if (v instanceof TextView) {
+                CharSequence cs = ((TextView) v).getText();
+                String label = cs == null ? "" : cs.toString().replace('\n', ' ');
+                if (label.length() > 24) label = label.substring(0, 24);
+                log("click", label);
+            }
+            r.run();
+        });
     }
 
     void show() {
@@ -315,10 +397,502 @@ public class MainActivity extends Activity {
 
     // ---------- screens ----------
 
+
+
+    // ---------- 番茄钟 ----------
+    int pomoPhase = 0;               // 0 空闲 1 学习 2 短休息 3 长休息
+    int pomoRound = 1;
+    boolean pomoRunning = false;
+    long pomoEndAt = 0L;
+    long pomoRemainMs = 0L;
+    TextView pomoMainLabel;
+    PomodoroRing pomoRing;
+    final android.os.Handler pomoHandler =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+
+    int focusMin() { return prefs.getInt("pomoFocus", 25); }
+    int shortMin() { return prefs.getInt("pomoShort", 5); }
+    int longMin() { return prefs.getInt("pomoLong", 15); }
+    int roundsTotal() { return prefs.getInt("pomoRounds", 4); }
+
+    long pomoDurationMs() {
+        if (pomoPhase == 2) return shortMin() * 60000L;
+        if (pomoPhase == 3) return longMin() * 60000L;
+        return focusMin() * 60000L;
+    }
+
+    long pomoRemainingMs() {
+        if (pomoRunning) return Math.max(0L, pomoEndAt - System.currentTimeMillis());
+        if (pomoRemainMs > 0) return pomoRemainMs;
+        return pomoDurationMs();
+    }
+
+    String mmss(long ms) {
+        long sec = (ms + 999L) / 1000L;
+        return String.format("%02d:%02d", sec / 60, sec % 60);
+    }
+
+    String pomoPhaseName() {
+        if (pomoPhase == 1) return "学习中";
+        if (pomoPhase == 2) return "短休息";
+        if (pomoPhase == 3) return "长休息";
+        return "准备开始";
+    }
+
+    String pomoLabel() {
+        if (pomoPhase == 0) return "开始";
+        return (pomoRunning ? "" : "暂停 ") + mmss(pomoRemainingMs());
+    }
+
+    void pomoVibrate() {
+        try {
+            android.os.Vibrator v = (android.os.Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (v == null) return;
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                v.vibrate(android.os.VibrationEffect.createWaveform(
+                        new long[]{0, 240, 160, 240}, -1));
+            } else {
+                v.vibrate(900);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    void pomoStart() {
+        unlockAch("sedulous");
+        if (pomoPhase == 0) {
+            pomoPhase = 1;
+            pomoRound = 1;
+            pomoRemainMs = pomoDurationMs();
+        } else if (pomoRemainMs <= 0) {
+            pomoRemainMs = pomoDurationMs();
+        }
+        pomoEndAt = System.currentTimeMillis() + pomoRemainMs;
+        pomoRunning = true;
+        pomoTick();
+    }
+
+    void pomoPause() {
+        if (!pomoRunning) return;
+        pomoRemainMs = Math.max(0L, pomoEndAt - System.currentTimeMillis());
+        pomoRunning = false;
+        pomoHandler.removeCallbacksAndMessages(null);
+        refreshPomoViews();
+    }
+
+    void pomoStop() {
+        pomoRunning = false;
+        pomoPhase = 0;
+        pomoRound = 1;
+        pomoRemainMs = 0L;
+        pomoHandler.removeCallbacksAndMessages(null);
+        refreshPomoViews();
+    }
+
+    void pomoFinish() {
+        pomoRunning = false;
+        pomoHandler.removeCallbacksAndMessages(null);
+        pomoVibrate();
+        if (pomoPhase == 1) {
+            boolean longBreak = roundsTotal() > 0 && pomoRound % roundsTotal() == 0;
+            pomoPhase = longBreak ? 3 : 2;
+            Toast.makeText(this, longBreak ? "学习完成，进入长休息" : "学习完成，休息一下",
+                    Toast.LENGTH_SHORT).show();
+        } else {
+            pomoRound++;
+            pomoPhase = 1;
+            Toast.makeText(this, "休息结束，开始第 " + pomoRound + " 轮", Toast.LENGTH_SHORT).show();
+        }
+        pomoRemainMs = pomoDurationMs();
+        pomoEndAt = System.currentTimeMillis() + pomoRemainMs;
+        pomoRunning = true;
+        pomoTick();
+    }
+
+    void pomoTick() {
+        pomoHandler.removeCallbacksAndMessages(null);
+        if (!pomoRunning) {
+            refreshPomoViews();
+            return;
+        }
+        long left = pomoEndAt - System.currentTimeMillis();
+        if (left <= 0) {
+            pomoFinish();
+            return;
+        }
+        refreshPomoViews();
+        pomoHandler.postDelayed(this::pomoTick, 250);
+    }
+
+    void refreshPomoViews() {
+        if (pomoRing != null) pomoRing.invalidate();
+        if (pomoMainLabel != null) {
+            pomoMainLabel.setText(pomoLabel());
+            pomoMainLabel.setTextColor(pomoPhase == 0 ? MUTED : pal.primary);
+        }
+    }
+
+    class PomodoroRing extends View {
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF arc = new RectF();
+        final RectF tmpRect = new RectF();
+
+        PomodoroRing(Context c) {
+            super(c);
+            t.setTypeface(uiTypeface(true));
+            t.setTextAlign(Paint.Align.CENTER);
+        }
+
+        float progressFrac() {
+            float total = Math.max(1L, pomoDurationMs());
+            return Math.min(1f, Math.max(0f, pomoRemainingMs() / total));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth(), h = getHeight();
+            int accent = pomoPhase == 0 ? MUTED : pal.primary;
+
+            if (roundScreen) {
+                drawRoundRing(canvas, w, h, accent);
+            } else {
+                drawSquareRing(canvas, w, h, accent);
+            }
+
+            if (pomoRunning) postInvalidateOnAnimation();
+        }
+
+        // 圆屏：满屏圆环（Wear 圆形规范）
+        void drawRoundRing(Canvas canvas, float w, float h, int accent) {
+            float cx = w / 2f, cy = h * 0.44f;
+            float radius = Math.min(w, h) / 2f - dp(4);
+            float stroke = dp(6);
+
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeWidth(stroke);
+            p.setColor(CARD);
+            canvas.drawCircle(cx, cy, radius, p);
+
+            arc.set(cx - radius, cy - radius, cx + radius, cy + radius);
+            p.setColor(accent);
+            canvas.drawArc(arc, -90f, 360f * progressFrac(), false, p);
+            p.setStyle(Paint.Style.FILL);
+
+            t.setColor(MUTED);
+            t.setTextSize(dp(9));
+            canvas.drawText("番茄钟", cx, cy - dp(58), t);
+
+            t.setColor(TEXT);
+            t.setTextSize(dp(34));
+            canvas.drawText(mmss(pomoRemainingMs()), cx, cy + dp(9), t);
+
+            t.setColor(accent);
+            t.setTextSize(dp(9));
+            canvas.drawText(pomoPhaseName(), cx, cy + dp(27), t);
+
+            t.setColor(MUTED);
+            t.setTextSize(dp(8));
+            canvas.drawText(roundLabel(), cx, cy + dp(42), t);
+        }
+
+        // 方屏：沿圆角矩形描边，顶部留缺口（照搬 WearPomodoro SquareTimerLayout）
+        void drawSquareRing(Canvas canvas, float w, float h, int accent) {
+            float padH = dp(8), padV = dp(12), stroke = dp(8);
+            float inset = stroke / 2f;
+            float l = padH + inset, rgt = w - padH - inset;
+            float top = padV + inset, bottom = h - padV - inset;
+            float radius = Math.min(dp(24), Math.min((rgt - l) / 2f, (bottom - top) / 2f));
+            float centerX = (l + rgt) / 2f;
+
+            Path outline = new Path();
+            outline.moveTo(centerX, top);
+            outline.lineTo(rgt - radius, top);
+            tmpRect.set(rgt - 2 * radius, top, rgt, top + 2 * radius);
+            outline.arcTo(tmpRect, -90f, 90f, false);
+            outline.lineTo(rgt, bottom - radius);
+            tmpRect.set(rgt - 2 * radius, bottom - 2 * radius, rgt, bottom);
+            outline.arcTo(tmpRect, 0f, 90f, false);
+            outline.lineTo(l + radius, bottom);
+            tmpRect.set(l, bottom - 2 * radius, l + 2 * radius, bottom);
+            outline.arcTo(tmpRect, 90f, 90f, false);
+            outline.lineTo(l, top + radius);
+            tmpRect.set(l, top, l + 2 * radius, top + 2 * radius);
+            outline.arcTo(tmpRect, 180f, 90f, false);
+            outline.lineTo(centerX, top);
+            outline.close();
+
+            PathMeasure pm = new PathMeasure(outline, true);
+            float len = pm.getLength();
+            float halfGap = Math.min(dp(36), len / 4f);
+            Path track = new Path();
+            pm.getSegment(halfGap, len - halfGap, track, true);
+            pm.setPath(track, false);
+
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeWidth(stroke);
+            p.setColor(CARD);
+            canvas.drawPath(track, p);
+
+            float frac = progressFrac();
+            if (frac > 0f) {
+                Path ind = new Path();
+                pm.getSegment(0f, pm.getLength() * frac, ind, true);
+                p.setColor(accent);
+                canvas.drawPath(ind, p);
+            }
+            p.setStyle(Paint.Style.FILL);
+
+            t.setColor(MUTED);
+            t.setTextSize(dp(9));
+            canvas.drawText("番茄钟", centerX, h * 0.145f, t);
+
+            t.setColor(accent);
+            t.setTextSize(dp(10));
+            canvas.drawText(pomoPhaseName(), centerX, h * 0.26f, t);
+
+            t.setColor(TEXT);
+            t.setTextSize(dp(34));
+            canvas.drawText(mmss(pomoRemainingMs()), centerX, h * 0.46f, t);
+
+            t.setColor(MUTED);
+            t.setTextSize(dp(8));
+            canvas.drawText(roundLabel(), centerX, h * 0.90f, t);
+        }
+
+        String roundLabel() {
+            return "第 " + pomoRound + " / " + roundsTotal() + " 轮";
+        }
+    }
+
+    boolean pomoStartOnSettings = false;
+    boolean pomoSettingsVisited = false;
+
+    class Pager extends FrameLayout {
+        final View[] pages;
+        int idx;
+        float downX, downY;
+
+        Pager(View[] p) {
+            super(MainActivity.this);
+            pages = p;
+            for (View v : p) {
+                addView(v, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            settle();
+        }
+
+        void settle() {
+            for (int i = 0; i < pages.length; i++) {
+                pages[i].animate().cancel();
+                pages[i].setTranslationX(0f);
+                pages[i].setVisibility(i == idx ? VISIBLE : GONE);
+            }
+        }
+
+        void show(int n) {
+            if (n < 0 || n >= pages.length || n == idx) return;
+            hideKeyboard();
+            final View out = pages[idx], in = pages[n];
+            int w = getWidth() > 0 ? getWidth() : dp(320);
+            in.setVisibility(VISIBLE);
+            in.setTranslationX(n > idx ? w : -w);
+            in.animate().translationX(0f).setDuration(180).start();
+            out.animate().translationX(n > idx ? -w : w).setDuration(180).start();
+            idx = n;
+            postDelayed(this::settle, 200);
+        }
+
+        @Override
+        public void requestDisallowInterceptTouchEvent(boolean b) {
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = e.getX();
+                    downY = e.getY();
+                    break;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = Math.abs(e.getX() - downX), dy = Math.abs(e.getY() - downY);
+                    if (dx > dp(12) && dx > dy * 1.3f) return true;
+                    break;
+                }
+            }
+            return false;
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent e) {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_UP: {
+                    float dx = e.getX() - downX, dy = e.getY() - downY;
+                    if (Math.abs(dx) > dp(36) && Math.abs(dx) > Math.abs(dy)) {
+                        show(idx + (dx < 0 ? 1 : -1));
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL:
+                    settle();
+                    return true;
+            }
+            return true;
+        }
+    }
+
+    void buildPomodoro() {
+        nav = 19;
+        root.removeAllViews();
+        View[] pages = {pomoTimerPage(), pomoSettingsPage()};
+        Pager pager = new Pager(pages);
+        root.addView(pager, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (pomoStartOnSettings) {
+            pomoStartOnSettings = false;
+            pager.post(() -> pager.show(1));
+        }
+    }
+
+    View pomoTimerPage() {
+        FrameLayout page = new FrameLayout(this);
+        page.setBackgroundColor(BG);
+
+        pomoRing = new PomodoroRing(this);
+        page.addView(pomoRing, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout btns = row();
+        btns.setGravity(Gravity.CENTER);
+
+        final TextView runBtn = tv(pomoRunning ? "暂停" : "开始", 9, ON_PRIMARY, true);
+        runBtn.setGravity(Gravity.CENTER);
+        runBtn.setBackground(round(pal.primary, 100));
+        tap(runBtn, () -> {
+            if (pomoRunning) pomoPause();
+            else pomoStart();
+            buildPomodoro();
+        });
+        btns.addView(runBtn, new LinearLayout.LayoutParams(dp(56), dp(28)));
+
+        TextView stopBtn = tv("停止", 9, TEXT, true);
+        stopBtn.setGravity(Gravity.CENTER);
+        stopBtn.setBackground(round(CARD, 100));
+        LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(dp(56), dp(28));
+        stopLp.leftMargin = dp(6);
+        tap(stopBtn, () -> {
+            pomoStop();
+            buildPomodoro();
+        });
+        btns.addView(stopBtn, stopLp);
+
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        blp.topMargin = roundScreen ? (int) (screenH * 0.60f) : (int) (screenH * 0.56f);
+        page.addView(btns, blp);
+
+        TextView backBtn = tv("返回", 9, MUTED, false);
+        backBtn.setGravity(Gravity.CENTER);
+        backBtn.setBackground(round(CARD, 100));
+        tap(backBtn, this::buildMain);
+        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(dp(56), dp(26));
+        backLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        backLp.topMargin = blp.topMargin + dp(34);
+        page.addView(backBtn, backLp);
+
+        return page;
+    }
+
+    View pomoSettingsPage() {
+        LinearLayout c = column();
+        c.setPadding(sidePad(), dp(10), sidePad(), dp(10));
+
+        c.addView(tv("番茄钟设置", 11, TEXT, true));
+        c.addView(tv("往右滑回到计时", 8, MUTED, false), lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 2));
+
+        c.addView(tv("学习时长（分钟）", 9, MUTED, false), lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        final EditText focus = numField(focusMin());
+        add(c, focus, dp(30), 4);
+
+        c.addView(tv("短休息（分钟）", 9, MUTED, false), lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        final EditText shortB = numField(shortMin());
+        add(c, shortB, dp(30), 4);
+
+        c.addView(tv("长休息（分钟）", 9, MUTED, false), lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        final EditText longB = numField(longMin());
+        add(c, longB, dp(30), 4);
+
+        c.addView(tv("几轮学习后长休息", 9, MUTED, false), lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        final EditText rounds = numField(roundsTotal());
+        add(c, rounds, dp(30), 4);
+
+        TextView save = tv("保存", 9.5f, ON_PRIMARY, true);
+        save.setGravity(Gravity.CENTER);
+        save.setBackground(round(pal.primary, 100));
+        tap(save, () -> {
+            prefs.edit()
+                    .putInt("pomoFocus", clampInt(focus, 1, 120, 25))
+                    .putInt("pomoShort", clampInt(shortB, 1, 60, 5))
+                    .putInt("pomoLong", clampInt(longB, 1, 120, 15))
+                    .putInt("pomoRounds", clampInt(rounds, 1, 12, 4))
+                    .apply();
+            pomoStop();
+            Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show();
+            buildPomodoro();
+        });
+        add(c, save, dp(32), 10);
+
+        bottomSafe(c);
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.addView(c, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return sv;
+    }
+
+    void buildPomodoroSettings() {
+        pomoStartOnSettings = true;
+        buildPomodoro();
+    }
+
+    EditText numField(int value) {
+        EditText et = new EditText(this);
+        et.setText(String.valueOf(value));
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10 * typeScale());
+        et.setTypeface(uiTypeface(false));
+        et.setTextColor(TEXT);
+        et.setSingleLine(true);
+        et.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        et.setBackground(round(CARD, 100));
+        et.setPadding(dp(12), dp(4), dp(12), dp(4));
+        et.setIncludeFontPadding(false);
+        return et;
+    }
+
+    int clampInt(EditText et, int min, int max, int def) {
+        try {
+            int v = Integer.parseInt(et.getText().toString().trim());
+            return Math.max(min, Math.min(max, v));
+        } catch (Exception e) {
+            return def;
+        }
+    }
+
     void buildMain() {
         nav = 0;
+        settingsCache = null;
+        settingsScrollY = 0;
+        settingsSv = null;
+        settingsSl = null;
         lastDay = dayNumber();
         root.removeAllViews();
+        final ScalingList slv = roundScreen ? new ScalingList(dp(10)) : null;
         BounceScrollView sv = new BounceScrollView();
         sv.setVerticalScrollBarEnabled(false);
 
@@ -573,30 +1147,124 @@ public class MainActivity extends Activity {
         foot.setGravity(Gravity.CENTER);
 
         col.addView(head);
-        add(col, hero, -1, 10);
-        add(col, stageCard, -1, 8);
-        add(col, gridCard, -1, 8);
-        add(col, statsCard, -1, 8);
-        add(col, cdCard, -1, 8);
-        add(col, foot, -1, 12);
-        add(col, new View(this), dp(2), 0);
 
-        sv.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(sv);
+        final ViewGroup body = slv != null ? slv : column();
+        add(body, hero, -1, 10);
+        add(body, stageCard, -1, 8);
+        add(body, gridCard, -1, 8);
+        add(body, statsCard, -1, 8);
+        LinearLayout bottleCard = row();
+        bottleCard.setBackground(round(CARD, 18));
+        bottleCard.setPadding(dp(14), dp(10), dp(14), dp(10));
+        BottleIcon bottleIcon = new BottleIcon();
+        bottleCard.addView(bottleIcon, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        LinearLayout bottleTexts = column();
+        bottleTexts.addView(tv("漂流瓶", 12, TEXT, true));
+        LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        btLp.leftMargin = dp(10);
+        bottleCard.addView(bottleTexts, btLp);
+        bottleCard.addView(tv("\u203A", 16, MUTED, true));
+        tap(bottleCard, this::buildBottle);
+        add(body, bottleCard, -1, 8);
 
-        ScrollBar scrollBar = new ScrollBar(sv);
-        FrameLayout.LayoutParams sbLp = new FrameLayout.LayoutParams(dp(4), dp(82));
-        sbLp.gravity = Gravity.RIGHT | Gravity.CENTER_VERTICAL;
-        sbLp.rightMargin = roundScreen ? Math.round(getResources().getDisplayMetrics().widthPixels * 0.055f) : dp(4);
-        root.addView(scrollBar, sbLp);
-        scrollBar.setTranslationY(dp(14));
+        LinearLayout pomoCard = row();
+        pomoCard.setBackground(round(CARD, 18));
+        pomoCard.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout pomoTexts = column();
+        pomoTexts.addView(tv("番茄钟", 12, TEXT, true));
+        TextView pomoSub = tv("专注每一天", 8.5f, MUTED, false);
+        pomoTexts.addView(pomoSub, lp(ViewGroup.LayoutParams.WRAP_CONTENT, -1, 2));
+        pomoCard.addView(pomoTexts,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pomoMainLabel = tv(pomoLabel(), 10, pomoPhase == 0 ? MUTED : pal.primary, true);
+        pomoCard.addView(pomoMainLabel);
+        tap(pomoCard, this::buildPomodoro);
+        add(body, pomoCard, -1, 8);
+
+
+        add(body, cdCard, -1, 8);
+
+        add(body, foot, -1, 12);
+        add(body, new View(this), dp(2), 0);
+
+        if (slv != null) {
+            col.addView(slv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            root.addView(col);
+            final ScrollBar sb = new ScrollBar(slv);
+            slv.indicator = sb;
+        } else {
+            sv.addView(body, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            root.addView(col);
+            addIndicator(sv);
+        }
 
         if (keepScrollY >= 0) {
             final int target = keepScrollY;
             keepScrollY = -1;
-            sv.post(() -> sv.scrollTo(0, target));
+            if (slv != null) {
+                slv.post(() -> {
+                    slv.offset = Math.max(0, Math.min(slv.maxOffset(), target));
+                    slv.applyTransform();
+                });
+            } else {
+                sv.post(() -> sv.scrollTo(0, target));
+            }
         }
-        sv.getViewTreeObserver().addOnScrollChangedListener(scrollBar::invalidate);
+    }
+
+    void addIndicator(final ScrollView sc) {
+        final ScrollBar sb = new ScrollBar(sc);
+        root.addView(sb, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        sc.getViewTreeObserver().addOnScrollChangedListener(sb::bump);
+    }
+
+    void hideKeyboard() {
+        try {
+            android.view.inputmethod.InputMethodManager im =
+                    (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (im != null) im.hideSoftInputFromWindow(getWindow().getDecorView().getWindowToken(), 0);
+        } catch (Exception ignored) {
+        }
+    }
+
+    void bottomSafe(ViewGroup parent) {
+        parent.addView(new View(this), new LinearLayout.LayoutParams(1, dp(2)));
+    }
+
+    void buildDeviceInfo() {
+        nav = 16;
+        root.removeAllViews();
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), dp(12));
+        col.addView(head("设备信息", "返回", this::buildAbout));
+
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        String[][] rows = {
+                {"机型", android.os.Build.BRAND + " " + android.os.Build.MODEL},
+                {"厂商", android.os.Build.MANUFACTURER},
+                {"系统", "Android " + android.os.Build.VERSION.RELEASE + "（API " + android.os.Build.VERSION.SDK_INT + "）"},
+                {"分辨率", dm.widthPixels + " × " + dm.heightPixels + " px"},
+                {"密度", (int) dm.densityDpi + " dpi · " + dm.density + "x"},
+                {"屏幕形状", roundScreen ? "圆形" : "方形"},
+                {"应用版本", versionName() + "（" + versionCode() + "）"},
+                {"设备", android.os.Build.DEVICE + " / " + android.os.Build.PRODUCT},
+        };
+        for (String[] r : rows) {
+            LinearLayout card = column();
+            card.setBackground(round(CARD, 18));
+            card.setPadding(dp(13), dp(9), dp(13), dp(9));
+            card.addView(tv(r[0], 9.5f, MUTED, false));
+            card.addView(tv(r[1], 11, TEXT, true), lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 3));
+            add(col, card, -1, 7);
+        }
+        bottomSafe(col);
+        sv.addView(col);
+        root.addView(sv);
     }
 
     View statRow(String label, String value, int topDp) {
@@ -637,7 +1305,9 @@ public class MainActivity extends Activity {
         r.addView(mark);
         tap(r, () -> {
             prefs.edit().putInt("shape", mode).apply();
+            settingsCache = null;
             roundScreen = mode == 1 || (mode == 0 && detectedRound());
+            if (roundScreen) unlockAch("roundy");
             buildSettings();
         });
         return r;
@@ -813,6 +1483,20 @@ public class MainActivity extends Activity {
 
     void buildSettings() {
         nav = 1;
+        if (settingsCache != null) {
+            root.removeAllViews();
+            root.addView(settingsCache, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
+        if (settingsSv != null) {
+            settingsScrollY = settingsSv.getScrollY();
+            settingsSv = null;
+        }
+        if (settingsSl != null) {
+            settingsScrollY = (int) settingsSl.offset;
+            settingsSl = null;
+        }
         root.removeAllViews();
         LinearLayout col = column();
         col.setPadding(sidePad(), topPad(8), sidePad(), 0);
@@ -830,15 +1514,14 @@ public class MainActivity extends Activity {
                 unlockAch("donate");
                 buildDonate();
             }), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
+            sl.addView(rowItem("反馈", this::buildFeedback), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
             sl.addView(rowItem("关于", this::buildAbout), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
             listView = sl;
+            settingsSl = sl;
             final ScrollBar sb = new ScrollBar(sl);
             sl.indicator = sb;
             sbHolder[0] = sb;
             final ScalingList slRef = sl;
-            final FrameLayout.LayoutParams sbLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-            root.addView(sb, sbLp);
         } else {
             ScrollView sc = new ScrollView(this);
             sc.setVerticalScrollBarEnabled(false);
@@ -853,18 +1536,36 @@ public class MainActivity extends Activity {
                 unlockAch("donate");
                 buildDonate();
             }), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+            list.addView(rowItem("反馈", this::buildFeedback), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
             list.addView(rowItem("关于", this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
             sc.addView(list);
             listView = sc;
+            settingsSv = sc;
             final ScrollBar sb2 = new ScrollBar(sc);
             sbHolder[0] = sb2;
-            root.addView(sb2, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             sc.getViewTreeObserver().addOnScrollChangedListener(sb2::bump);
         }
         col.addView(listView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        if (sbHolder[0] != null) root.bringChildToFront(sbHolder[0]);
+        FrameLayout page = new FrameLayout(this);
+        page.addView(col, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (sbHolder[0] != null) page.addView(sbHolder[0], new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(page, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        settingsCache = page;
+
+        if (settingsScrollY > 0) {
+            final int restore = settingsScrollY;
+            if (settingsSl != null) {
+                settingsSl.post(() -> {
+                    settingsSl.offset = Math.max(0f, Math.min(settingsSl.maxOffset(), restore));
+                    settingsSl.applyTransform();
+                });
+            } else if (settingsSv != null) {
+                settingsSv.post(() -> settingsSv.scrollTo(0, restore));
+            }
+        }
     }
 
     void buildDevice() {
@@ -927,7 +1628,28 @@ public class MainActivity extends Activity {
         View topSpace = new View(this);
         col.addView(topSpace, new LinearLayout.LayoutParams(1, 0, 1f));
         PaletteView pv = new PaletteView();
-        col.addView(pv, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(128), 0));
+        col.addView(pv, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(112), 0));
+
+        LinearLayout fontRow = row();
+        fontRow.setBackground(round(CARD, 18));
+        fontRow.setPadding(dp(14), dp(8), dp(14), dp(8));
+        LinearLayout texts = column();
+        texts.addView(tv("像素字体", 12, TEXT, true));
+        final boolean mc = prefs.getBoolean("mcFont", false);
+        texts.addView(tv(mc ? "已启用" : "启用", 9.5f, MUTED, false),
+                lp(ViewGroup.LayoutParams.WRAP_CONTENT, -1, 2));
+        fontRow.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final Switch sw = new Switch(mc);
+        fontRow.addView(sw, new LinearLayout.LayoutParams(dp(48), dp(26)));
+        Runnable doToggle = () -> {
+            prefs.edit().putBoolean("mcFont", !sw.on).apply();
+            sw.toggle();
+            fontRow.postDelayed(this::buildThemes, 200);
+        };
+        tap(fontRow, doToggle);
+        tap(sw, doToggle);
+        col.addView(fontRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(54), 10));
+
         View bottomSpace = new View(this);
         col.addView(bottomSpace, new LinearLayout.LayoutParams(1, 0, 1f));
         root.addView(col);
@@ -1206,6 +1928,7 @@ public class MainActivity extends Activity {
         });
         col.addView(journal, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
 
+        unlockAch("dig");
         TextView kicker = tv("历史上的今天", 8.5f, MUTED, false);
         col.addView(kicker, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
 
@@ -1351,9 +2074,15 @@ public class MainActivity extends Activity {
         col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.addView(head(day.getMonthValue() + " 月 " + day.getDayOfMonth() + " 日", "返回", () -> buildHistory(day)));
 
+        final boolean past = day.isBefore(LocalDate.now());
         final EditText et = new EditText(this);
         et.setText(diaryOf(day));
-        et.setHint("今天发生了什么？");
+        et.setHint(past ? "这一天没有留下日记" : "今天发生了什么？");
+        if (past) {
+            et.setEnabled(false);
+            et.setFocusable(false);
+            et.setLongClickable(false);
+        }
         et.setHintTextColor(MUTED);
         et.setTextColor(TEXT);
         et.setTextSize(11);
@@ -1378,9 +2107,370 @@ public class MainActivity extends Activity {
             if (imm != null) imm.hideSoftInputFromWindow(et.getWindowToken(), 0);
             buildMain();
         });
-        rowBtns.addView(save, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+        if (past) {
+            TextView tip = tv("过去的日记只能查看，不能修改", 8.5f, MUTED, false);
+            tip.setGravity(Gravity.CENTER);
+            rowBtns.addView(tip, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+        } else {
+            rowBtns.addView(save, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+        }
         col.addView(rowBtns, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    static final String SB_URL = "https://yrdtlpipkovetiugjjjz.supabase.co";
+    static final String SB_KEY = "sb_publishable_O6vQ7ucbpxZKBYd4hBknpA_FQE5Vyjl";
+
+    int bottleMode = 1;
+    int bottleScroll = -1;
+
+    String deviceId() {
+        String id = prefs.getString("deviceId", null);
+        if (id == null) {
+            id = java.util.UUID.randomUUID().toString();
+            prefs.edit().putString("deviceId", id).apply();
+        }
+        return id;
+    }
+
+    String sbCall(String path, String body) throws Exception {
+        java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(SB_URL + path).openConnection();
+        c.setRequestProperty("apikey", SB_KEY);
+        c.setRequestProperty("Authorization", "Bearer " + SB_KEY);
+        c.setRequestProperty("Content-Type", "application/json");
+        c.setConnectTimeout(12000);
+        c.setReadTimeout(15000);
+        if (body != null) {
+            c.setRequestMethod("POST");
+            c.setRequestProperty("Prefer",
+                    path.contains("/rpc/") ? "return=representation" : "return=minimal");
+            c.setDoOutput(true);
+            c.getOutputStream().write(body.getBytes("UTF-8"));
+        }
+        int code = c.getResponseCode();
+        java.io.InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+        java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+        if (in != null) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+        }
+        String txt = bo.toString("UTF-8");
+        if (code >= 400) throw new Exception("HTTP " + code + " " + txt);
+        return txt;
+    }
+
+    String describeNetError(Exception e) {
+        String name = e.getClass().getSimpleName();
+        String msg = e.getMessage() == null ? "" : e.getMessage();
+        if (msg.startsWith("HTTP 5")) return "服务器出错了（" + msg.replace("HTTP ", "HTTP ") + "）";
+        if (msg.startsWith("HTTP 4")) return "请求被拒绝（" + msg + "）";
+        if (e instanceof java.net.UnknownHostException) return "网络不可用：无法解析域名";
+        if (e instanceof java.net.SocketTimeoutException) return "网络超时";
+        if (e instanceof java.net.ConnectException) return "网络连接失败";
+        if (e instanceof java.io.IOException) return "网络读取失败";
+        return name + (msg.isEmpty() ? "" : "：" + msg);
+    }
+
+    JSONArray bottleList(String key) {
+        try {
+            return new JSONArray(prefs.getString(key, "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    void bottlePut(String key, JSONArray a) {
+        prefs.edit().putString(key, a.toString()).apply();
+    }
+
+    class BottleIcon extends View {
+        final android.graphics.Bitmap src;
+        android.graphics.Bitmap scaled;
+        int scaledW, scaledH;
+        final Paint bp = new Paint();
+
+        BottleIcon() {
+            super(MainActivity.this);
+            src = android.graphics.BitmapFactory.decodeResource(getResources(), R.drawable.bottle);
+            bp.setFilterBitmap(true);
+            bp.setAntiAlias(true);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            if (src == null) return;
+            int w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            if (scaled == null || scaledW != w || scaledH != h) {
+                float s = Math.min(w, h) / (float) Math.max(src.getWidth(), src.getHeight());
+                int tw = Math.max(1, Math.round(src.getWidth() * s));
+                int th = Math.max(1, Math.round(src.getHeight() * s));
+                scaled = android.graphics.Bitmap.createScaledBitmap(src, tw, th, true);
+                scaledW = w;
+                scaledH = h;
+            }
+            c.drawBitmap(scaled, (w - scaled.getWidth()) / 2f, (h - scaled.getHeight()) / 2f, bp);
+        }
+    }
+
+    void buildBottle() {
+        nav = 17;
+        root.removeAllViews();
+        final ScalingList slv = roundScreen ? new ScalingList(dp(10)) : null;
+
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
+        col.addView(head("漂流瓶", "返回", this::buildMain));
+
+        final ViewGroup body = slv != null ? slv : column();
+        checkBottomsBack();
+
+        LinearLayout writeCard = column();
+        writeCard.setBackground(round(CARD, 18));
+        writeCard.setPadding(dp(14), dp(12), dp(14), dp(12));
+
+        final EditText nameEt = new EditText(this);
+        nameEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10 * typeScale());
+        nameEt.setTypeface(uiTypeface(true));
+        nameEt.setTextColor(TEXT);
+        nameEt.setHintTextColor(MUTED);
+        nameEt.setHint("给瓶子起个名字");
+        nameEt.setSingleLine(true);
+        nameEt.setBackground(round(CARD_SOFT, 100));
+        nameEt.setPadding(dp(12), dp(4), dp(12), dp(4));
+        nameEt.setIncludeFontPadding(false);
+
+        final EditText et = new EditText(this);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10 * typeScale());
+        et.setTypeface(uiTypeface(false));
+        et.setTextColor(TEXT);
+        et.setHintTextColor(MUTED);
+        et.setHint("写给未来的自己");
+        et.setBackground(null);
+        et.setGravity(Gravity.TOP | Gravity.START);
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        et.setIncludeFontPadding(false);
+
+        TextView send = tv("封进瓶子", 10.5f, ON_PRIMARY, true);
+        send.setGravity(Gravity.CENTER);
+        send.setBackground(round(pal.primary, 100));
+        tap(send, () -> {
+            String txt = et.getText().toString().trim();
+            if (txt.isEmpty()) {
+                Toast.makeText(this, "写点什么再封", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (txt.length() > 200) {
+                Toast.makeText(this, "最多 200 字", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            showSoloDates(txt, nameEt.getText().toString().trim(), et, nameEt);
+        });
+        LinearLayout nameWrap = row();
+        nameWrap.addView(nameEt, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(28)));
+        writeCard.addView(nameWrap, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, -1));
+        writeCard.post(() -> {
+            ViewGroup.MarginLayoutParams mlp =
+                    (ViewGroup.MarginLayoutParams) nameWrap.getLayoutParams();
+            mlp.topMargin = dp(2);
+            nameWrap.setLayoutParams(mlp);
+        });
+        writeCard.addView(et, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+        writeCard.addView(send, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(32), 8));
+        add(body, writeCard, -1, 8);
+
+        add(body, tv("我的瓶子", 9, MUTED, false), -1, 10);
+        JSONArray mine = bottleList("soloBottles");
+        if (mine.length() == 0) {
+            LinearLayout empty = column();
+            empty.setBackground(round(CARD, 16));
+            empty.setPadding(dp(14), dp(12), dp(14), dp(12));
+            empty.addView(tv("还没有瓶子，写一个扔进海里吧", 9, MUTED, false));
+            add(body, empty, -1, 6);
+        } else {
+            LocalDate today = LocalDate.now();
+            for (int i = mine.length() - 1; i >= 0; i--) {
+                JSONObject o = mine.optJSONObject(i);
+                if (o == null) continue;
+                LinearLayout card = column();
+                card.setBackground(round(CARD, 16));
+                card.setPadding(dp(14), dp(10), dp(14), dp(10));
+                String due = o.optString("due", "");
+                boolean back = due.isEmpty() || due.compareTo(today.toString()) <= 0;
+                String nm = o.optString("name", "");
+                if (!nm.isEmpty()) {
+                    card.addView(tv(nm, 10, TEXT, true));
+                }
+                if (back) {
+                    card.addView(tv(o.optString("text"), 9.5f, TEXT, false));
+                    card.addView(tv(due + " 漂回", 8, pal.primary, false),
+                            lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 4));
+                } else {
+                    long d;
+                    try {
+                        d = java.time.temporal.ChronoUnit.DAYS.between(today, LocalDate.parse(due));
+                    } catch (Exception e) {
+                        d = 0;
+                    }
+                    TextView wait = tv("未飘回 · 还有 " + Math.max(1, d) + " 天", 9, MUTED, false);
+                    wait.setGravity(Gravity.CENTER);
+                    card.addView(wait, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 2));
+                }
+                add(body, card, -1, 6);
+            }
+        }
+
+        if (slv != null) {
+            col.addView(slv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            root.addView(col);
+            final ScrollBar sb = new ScrollBar(slv);
+            slv.indicator = sb;
+        } else {
+            ScrollView sv = new ScrollView(this);
+            sv.setVerticalScrollBarEnabled(false);
+            sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            bottomSafe((LinearLayout) body);
+            sv.addView(body, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            root.addView(col);
+            addIndicator(sv);
+        }
+    }
+
+    void showSoloDates(final String txt, final String name, final EditText et, final EditText nameEt) {
+        final FrameLayout host = new FrameLayout(this);
+        host.setBackgroundColor(0x99000000);
+        host.setClickable(true);
+        tap(host, () -> root.removeView(host));
+
+        LinearLayout card = column();
+        card.setBackground(round(CARD, 22));
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.setClickable(true);
+
+        card.addView(tv("多久后漂回？", 11, TEXT, true));
+        card.addView(tv("到期后会出现在「我的瓶子」里", 8.5f, MUTED, false),
+                lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 3));
+
+        final String[] labels = {"7 天", "30 天", "3 个月", "1 年"};
+        final int[] days = {7, 30, 90, 365};
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = row();
+            for (int c = 0; c < 2; c++) {
+                final int i = r * 2 + c;
+                final int d = days[i];
+                TextView chip = tv(labels[i], 9.5f, TEXT, false);
+                chip.setGravity(Gravity.CENTER);
+                chip.setBackground(round(CARD_SOFT, 100));
+                tap(chip, () -> {
+                    saveSoloBottle(txt, name, d);
+                    et.setText("");
+                    nameEt.setText("");
+                    root.removeView(host);
+                    Toast.makeText(this, "已封好，" + d + " 天后漂回", Toast.LENGTH_SHORT).show();
+                    buildBottle();
+                });
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, dp(32), 1f);
+                if (c > 0) clp.leftMargin = dp(8);
+                row.addView(chip, clp);
+            }
+            card.addView(row, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, r == 0 ? 10 : 8));
+        }
+
+        LinearLayout custom = row();
+        final EditText num = new EditText(this);
+        num.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f * typeScale());
+        num.setTypeface(uiTypeface(false));
+        num.setTextColor(TEXT);
+        num.setHintTextColor(MUTED);
+        num.setHint("自定义天数");
+        num.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        num.setBackground(round(CARD_SOFT, 100));
+        num.setPadding(dp(10), 0, dp(10), 0);
+        num.setIncludeFontPadding(false);
+        custom.addView(num, new LinearLayout.LayoutParams(0, dp(32), 1f));
+        TextView ok = tv("确定", 9.5f, ON_PRIMARY, true);
+        ok.setGravity(Gravity.CENTER);
+        ok.setBackground(round(pal.primary, 100));
+        LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(dp(54), dp(32));
+        okLp.leftMargin = dp(8);
+        tap(ok, () -> {
+            int d;
+            try {
+                d = Integer.parseInt(num.getText().toString().trim());
+            } catch (Exception e) {
+                d = 0;
+            }
+            if (d < 1 || d > 3650) {
+                Toast.makeText(this, "填 1 到 3650 天", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            saveSoloBottle(txt, name, d);
+            et.setText("");
+            nameEt.setText("");
+            root.removeView(host);
+            Toast.makeText(this, "已封好，" + d + " 天后漂回", Toast.LENGTH_SHORT).show();
+            buildBottle();
+        });
+        custom.addView(ok, okLp);
+        card.addView(custom, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 10));
+
+        TextView cancel = tv("取消", 9.5f, MUTED, false);
+        cancel.setGravity(Gravity.CENTER);
+        tap(cancel, () -> root.removeView(host));
+        card.addView(cancel, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(28), 10));
+
+        FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.gravity = Gravity.BOTTOM;
+        cardLp.leftMargin = dp(10);
+        cardLp.rightMargin = dp(10);
+        cardLp.bottomMargin = dp(10);
+        host.addView(card, cardLp);
+        root.addView(host, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    void checkBottomsBack() {
+        JSONArray a = bottleList("soloBottles");
+        boolean changed = false;
+        String today = LocalDate.now().toString();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o == null) continue;
+            if (o.optBoolean("seen", false)) continue;
+            String due = o.optString("due", "");
+            if (due.isEmpty() || due.compareTo(today) > 0) continue;
+            try {
+                o.put("seen", true);
+            } catch (Exception ignored) {
+            }
+            changed = true;
+            unlockAch("itback");
+        }
+        if (changed) bottlePut("soloBottles", a);
+    }
+
+    void saveSoloBottle(String text, String name, int daysLater) {
+        JSONArray a = bottleList("soloBottles");
+        JSONObject o = new JSONObject();
+        try {
+            o.put("text", text);
+            o.put("name", name == null ? "" : name);
+            o.put("due", LocalDate.now().plusDays(daysLater).toString());
+        } catch (Exception ignored) {
+        }
+        a.put(o);
+        bottlePut("soloBottles", a);
+        if (a.length() == 1) unlockAch("letter");
     }
 
     void buildDonate() {
@@ -1408,6 +2498,143 @@ public class MainActivity extends Activity {
         root.addView(col);
     }
 
+
+    // ---------- 反馈 ----------
+    static final String FB_URL = "https://cultural-piranha-d8e05drd17fbf41.api.tcloudbasegateway.com/v1/rdb/rest/feedback";
+    static final String FB_KEY = "eyJhbGciOiJSUzI1NiIsImtpZCI6IjAyZmYzZjY3LTBmMDUtNDMxMC1iZTJlLWEyNmQxOTE1YmZkYyJ9.eyJpc3MiOiJodHRwczovL2N1bHR1cmFsLXBpcmFuaGEtZDhlMDVkcmQxN2ZiZjQxLmFwLXNoYW5naGFpLnRjYi1hcGkudGVuY2VudGNsb3VkYXBpLmNvbSIsInN1YiI6ImFub24iLCJhdWQiOiJjdWx0dXJhbC1waXJhbmhhLWQ4ZTA1ZHJkMTdmYmY0MSIsImV4cCI6NDEwMDA3MDU2MiwiaWF0IjoxNzk2Mzg3MzYyLCJub25jZSI6IjdGWWV1LXdmVE5PZFhVT2JZdDZoMnciLCJhdF9oYXNoIjoiN0ZZZXUtd2ZUTk9kWFVPYll0NmgydyIsIm5hbWUiOiJBbm9ueW1vdXMiLCJzY29wZSI6ImFub255bW91cyIsInByb2plY3RfaWQiOiJjdWx0dXJhbC1waXJhbmhhLWQ4ZTA1ZHJkMTdmYmY0MSIsIm1ldGEiOnsicGxhdGZvcm0iOiJQdWJsaXNoYWJsZUtleSJ9LCJyb2xlIjoiYW5vbiIsImlzX2Fub255bW91cyI6dHJ1ZSwiYXBwX21ldGFkYXRhIjp7InByb3ZpZGVyIjoiYW5vbnltb3VzIiwicHJvdmlkZXJzIjpbImFub255bW91cyJdfSwidXNlcl9tZXRhZGF0YSI6eyJuYW1lIjoiQW5vbnltb3VzIn0sInVzZXJfdHlwZSI6IiIsImNsaWVudF90eXBlIjoiY2xpZW50X3VzZXIiLCJpc19zeXN0ZW1fYWRtaW4iOmZhbHNlfQ.F7Uasc8UxC4nbmNCW4ND-_xiGPA-CLfn63v5DWmwRyW-QBnWfd4_WyFtgm4NdDdCI8NJ3ywX0uWd9pvX2TyTuegVPEWzup2ufzfhmzAMK2UrYXZF7vjMmnfgWjlf3aJHXYcpISrM5m88-8R8RkaSAEM_rYIwFQfA_efoS4RC-RQmKjYVlZNb8r2o19qcIqGhVF84s1quzhBYy-QMd1iALMVhP5zHmP6TVB1Y16Er4lpoW_uXUnpddqC1KkJKS9XlzkoHUjqZoqqSroc3j2WpVqdNowhN3RAmNrW0xfU9P6Uh4xNOKu1j-F5l3cmnENuMw0chawp4LBnRxHpGEqUjQA";
+
+    String userId() {
+        String id = prefs.getString("userId", null);
+        if (id == null) {
+            id = String.valueOf(1000000 + new java.util.Random().nextInt(9000000));
+            prefs.edit().putString("userId", id).apply();
+        }
+        return id;
+    }
+
+    String screenRes() {
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        return m.widthPixels + "x" + m.heightPixels;
+    }
+
+    String densityStr() {
+        return getResources().getDisplayMetrics().densityDpi + "dpi";
+    }
+
+    void buildFeedback() {
+        nav = 21;
+        root.removeAllViews();
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
+        col.addView(head("反馈", "返回", this::buildSettings));
+
+        col.addView(tv("我的 ID：" + userId(), 9, pal.primary, true), lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 10));
+        col.addView(tv("遇到问题或有建议，写在这里直接发给我", 8.5f, MUTED, false),
+                lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 4));
+
+        final EditText et = new EditText(this);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f * typeScale());
+        et.setTypeface(uiTypeface(false));
+        et.setTextColor(TEXT);
+        et.setHintTextColor(MUTED);
+        et.setHint("写点什么…");
+        et.setGravity(Gravity.TOP | Gravity.START);
+        et.setBackground(round(CARD, 14));
+        et.setPadding(dp(12), dp(10), dp(12), dp(10));
+        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        et.setIncludeFontPadding(false);
+        col.addView(et, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(96)));
+
+        final TextView status = tv("", 8.5f, MUTED, false);
+        status.setGravity(Gravity.CENTER);
+
+        TextView send = tv("提交", 10.5f, ON_PRIMARY, true);
+        send.setGravity(Gravity.CENTER);
+        send.setBackground(round(pal.primary, 100));
+        tap(send, () -> {
+            String txt = et.getText().toString().trim();
+            if (txt.isEmpty()) {
+                Toast.makeText(this, "先写点内容", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            send.setEnabled(false);
+            status.setText("正在提交…");
+            status.setTextColor(MUTED);
+            hideKeyboard();
+            new Thread(() -> {
+                String err = null;
+                try {
+                    JSONObject body = new JSONObject()
+                            .put("user_id", userId())
+                            .put("content", txt)
+                            .put("version", versionName())
+                            .put("model", android.os.Build.MODEL)
+                            .put("manufacturer", android.os.Build.MANUFACTURER)
+                            .put("os", "Android " + android.os.Build.VERSION.RELEASE)
+                            .put("resolution", screenRes())
+                            .put("density", densityStr())
+                            .put("shape", roundScreen ? "round" : "square")
+                            .put("font", prefs.getBoolean("mcFont", false) ? "pixel" : "default")
+                            .put("logs", logsText());
+                    HttpURLConnection c = (HttpURLConnection) new URL(FB_URL).openConnection();
+                    c.setConnectTimeout(10000);
+                    c.setReadTimeout(20000);
+                    c.setRequestMethod("POST");
+                    c.setRequestProperty("Content-Type", "application/json");
+                    c.setRequestProperty("apikey", FB_KEY);
+                    c.setRequestProperty("Authorization", "Bearer " + FB_KEY);
+                    c.setRequestProperty("Prefer", "return=minimal");
+                    c.setDoOutput(true);
+                    c.getOutputStream().write(body.toString().getBytes("UTF-8"));
+                    int code = c.getResponseCode();
+                    if (code < 200 || code >= 300) {
+                        String msg = "";
+                        try {
+                            InputStream eis = c.getErrorStream();
+                            if (eis != null) {
+                                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                                byte[] b = new byte[2048];
+                                int n;
+                                while ((n = eis.read(b)) > 0) bo.write(b, 0, n);
+                                msg = bo.toString("UTF-8");
+                            }
+                        } catch (Exception ignored) {
+                        }
+                        err = "HTTP " + code + " " + msg;
+                    }
+                } catch (Exception e) {
+                    err = e.getClass().getSimpleName() + ": " + e.getMessage();
+                    log("feedback", "提交失败 " + err);
+                }
+                final String ferr = err;
+                runOnUiThread(() -> {
+                    send.setEnabled(true);
+                    if (ferr == null) {
+                        et.setText("");
+                        status.setTextColor(pal.primary);
+                        status.setText("已收到，谢谢");
+                    } else {
+                        status.setTextColor(0xFFFF8A80);
+                        status.setText("提交失败：" + ferr + "（请检查手表网络）");
+                    }
+                });
+            }).start();
+        });
+
+        col.addView(status, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        col.addView(send, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(36), 8));
+        bottomSafe(col);
+
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.addView(col, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(sv);
+        addIndicator(sv);
+    }
+
     void buildUpdate() {
         nav = 8;
         root.removeAllViews();
@@ -1427,18 +2654,32 @@ public class MainActivity extends Activity {
         final Bar prog = new Bar(pal.primary, pal.c2, dp(6), 0x22FFFFFF, 0f);
         prog.setVisibility(View.GONE);
 
-        col.addView(cur, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 16));
+        final TextView logTitle = tv("更新日志", 9, MUTED, false);
+        final TextView logBody = tv("", 8.5f, TEXT, false);
+        logBody.setLineSpacing(dp(1), 1f);
+        final ScrollView logScroll = new ScrollView(this);
+        logScroll.setVerticalScrollBarEnabled(false);
+        logScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        logScroll.addView(logBody, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        logTitle.setVisibility(View.GONE);
+        logScroll.setVisibility(View.GONE);
+
+        col.addView(cur, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 14));
         col.addView(status, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
         col.addView(prog, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(6), 10));
-        col.addView(btn, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 14));
+        col.addView(btn, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 12));
+        col.addView(logTitle, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 14));
+        col.addView(logScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(120), 6));
         root.addView(col);
 
-        checkUpdate(status, btn, prog);
+        checkUpdate(status, btn, prog, logTitle, logBody, logScroll);
     }
 
-    static final String[] ACH_IDS = {"longevity", "developer", "persist", "diary", "donate", "update"};
-    static final String[] ACH_NAMES = {"寿比南山", "试图打开开发者", "坚持不懈", "今天结束了", "富二代", "发现新功能"};
-    static final String[] ACH_DESC = {"人生超过 30000 天时解锁", "连续点击关于页图标 5 次", "连续点击关于页图标 10 下", "写下第一篇今日小日记", "点开赞赏页时解锁", "第一次更新应用后解锁"};
+    static final String[] ACH_IDS = {"longevity", "developer", "persist", "diary", "donate", "update", "letter", "itback", "dig", "roundy", "sedulous", "birthday", "egg"};
+    static final String[] ACH_NAMES = {"寿比南山", "试图打开开发者", "坚持不懈", "今天结束了", "富二代", "发现新功能", "第一封信", "它回来了", "考古", "圆圆的", "Sedulous", "生日快乐", "彩蛋"};
+    static final String[] ACH_DESC = {"人生超过 30000 天时解锁", "连续点击关于页图标 5 次", "连续点击关于页图标 10 下", "写下第一篇今日小日记", "点开赞赏页时解锁", "第一次更新应用后解锁", "第一次封好漂流瓶时解锁", "漂流瓶漂回来的时候解锁", "第一次打开历史上的今天", "在圆形的表盘上打开应用", "第一次开始番茄钟计时", "生日当天打开应用时解锁", "在关于页连点图标 20 次"};
+    static final boolean[] ACH_HIDDEN = {false, false, false, false, false, false, false, false, false, false, false, false, true};
     int iconTaps = 0;
     long iconTapAt = 0;
 
@@ -1446,37 +2687,88 @@ public class MainActivity extends Activity {
         return prefs.getBoolean("ach_" + id, false);
     }
 
+    class AchToast extends View {
+        final String label, title;
+        final Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint bp = new Paint();
+        final Typeface face;
+
+        AchToast(String label, String title) {
+            super(MainActivity.this);
+            this.label = label;
+            this.title = title;
+            Typeface f = null;
+            try {
+                f = getResources().getFont(R.font.pixel);
+            } catch (Throwable ignored) {
+            }
+            face = f != null ? f : uiTypeface(true);
+            tp.setTypeface(face);
+            tp.setAntiAlias(false);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight();
+            float b = dp(2);
+            // body
+            bp.setColor(0xFF3C3C3C);
+            c.drawRect(0, 0, w, h, bp);
+            // bevel: top/left light, bottom/right dark
+            bp.setColor(0xFFA8A8A8);
+            c.drawRect(0, 0, w, b, bp);
+            c.drawRect(0, 0, b, h, bp);
+            bp.setColor(0xFF1E1E1E);
+            c.drawRect(0, h - b, w, h, bp);
+            c.drawRect(w - b, 0, w, h, bp);
+
+            // pixel icon (8x8 star)
+            float is = dp(16);
+            float ix = dp(7), iy = (h - is) / 2f;
+            int[][] star = {
+                    {0,0,0,1,1,0,0,0},
+                    {0,0,0,1,1,0,0,0},
+                    {0,1,1,1,1,1,1,0},
+                    {1,1,1,1,1,1,1,1},
+                    {0,1,1,1,1,1,1,0},
+                    {0,0,1,1,1,1,0,0},
+                    {0,1,0,0,0,0,1,0},
+                    {1,0,0,0,0,0,0,1},
+            };
+            float px = is / 8f;
+            for (int r = 0; r < 8; r++) {
+                for (int q = 0; q < 8; q++) {
+                    if (star[r][q] == 0) continue;
+                    bp.setColor(0xFFFFE24A);
+                    c.drawRect(ix + q * px, iy + r * px, ix + (q + 1) * px, iy + (r + 1) * px, bp);
+                }
+            }
+
+            float tx = ix + is + dp(6);
+            tp.setColor(0xFFFFFFFF);
+            tp.setTextSize(dp(7));
+            c.drawText(label, tx, dp(12), tp);
+            tp.setColor(0xFFFFE24A);
+            tp.setTextSize(dp(9));
+            c.drawText(title, tx, dp(24), tp);
+        }
+    }
+
     void showAchievement(String name) {
         final FrameLayout host = (FrameLayout) getWindow().getDecorView();
-        final LinearLayout pill = row();
-        pill.setBackground(round(0xFF20242C, 100));
-        pill.setPadding(dp(11), dp(6), dp(13), dp(6));
-
-        TextView label = tv("成就达成", 8, pal.primary, true);
-        TextView title = tv(name, 10.5f, TEXT, true);
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tp.leftMargin = dp(8);
-        pill.addView(label);
-        pill.addView(title, tp);
-
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        final AchToast toast = new AchToast("成就达成！", name);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(150), dp(30));
         lp.gravity = Gravity.TOP | Gravity.RIGHT;
         lp.topMargin = dp(8);
         lp.rightMargin = dp(8);
-        host.addView(pill, lp);
-
-        pill.post(() -> {
-            final float out = pill.getWidth() + dp(16);
-            pill.setTranslationX(out);
-            pill.setAlpha(0f);
-            pill.animate().translationX(0f).alpha(1f).setDuration(260)
-                    .setInterpolator(new DecelerateInterpolator(1.6f))
-                    .withEndAction(() -> pill.postDelayed(() ->
-                            pill.animate().translationX(out).alpha(0f).setDuration(220)
-                                    .setInterpolator(new AccelerateInterpolator())
-                                    .withEndAction(() -> host.removeView(pill)).start(), 2300)).start();
+        host.addView(toast, lp);
+        toast.post(() -> {
+            final float out = toast.getWidth() + dp(20);
+            toast.setTranslationX(out);
+            toast.setAlpha(1f);
+            toast.animate().translationX(0f).setDuration(260).start();
+            toast.postDelayed(() -> toast.animate().translationX(out).setDuration(220)
+                    .withEndAction(() -> host.removeView(toast)).start(), 2900);
         });
     }
 
@@ -1486,6 +2778,12 @@ public class MainActivity extends Activity {
                 .putLong("ach_" + id + "_at", System.currentTimeMillis()).apply();
         showAchievement(ACH_NAMES[java.util.Arrays.asList(ACH_IDS).indexOf(id)]);
         if (nav == 15) buildAchievements();
+        if (nav == 16) buildAbout();
+        if (nav == 17) buildMain();
+        if (nav == 19) buildPomodoro();
+        if (nav == 20) buildPomodoroSettings();
+        if (nav == 21) buildFeedback();
+        if (nav == 22) buildPrivacy();
     }
 
     String diaryKey(LocalDate d) {
@@ -1539,9 +2837,30 @@ public class MainActivity extends Activity {
         }
     }
 
-    void checkUpdate(final TextView status, final TextView btn, final Bar prog) {
+    static final String[][] CHANGELOG = {
+            {"2.0_beta", "· 新增番茄钟：学习 / 短休息 / 长休息、轮次统计、到点震动提醒\n"
+                    + "· 番茄钟方屏沿圆角描边，圆屏满屏圆环，左右滑动切换计时与设置\n"
+                    + "· 新增漂流瓶：写给未来的自己，可给瓶子命名，到期后才会显示内容\n"
+                    + "· 新增反馈功能：显示 7 位用户 ID，自动附带机型、系统、分辨率、屏幕形状与运行日志\n"
+                    + "· 新增隐私政策页面\n"
+                    + "· 检查更新支持展示更新日志\n"
+                    + "· 新增 6 个成就：第一封信、它回来了、考古、圆圆的、Sedulous、坚持不懈（共 12 个）\n"
+                    + "· 新增像素字体开关与多套主题色\n"
+                    + "· 圆屏下卡片随滚动缩放，贴合表盘"},
+            {"1.3.6", "· 新增日历与今日小日记\n· 人生格子与阶段进度\n· 支持倒计时"},
+    };
+
+    String localChangelog(String ver) {
+        for (String[] row : CHANGELOG) {
+            if (row[0].equals(ver)) return row[1];
+        }
+        return "";
+    }
+
+    void checkUpdate(final TextView status, final TextView btn, final Bar prog,
+                     final TextView logTitle, final TextView logBody, final ScrollView logScroll) {
         new Thread(() -> {
-            String tag = null, url = null, err = null;
+            String tag = null, url = null, err = null, notes = null;
             try {
                 HttpURLConnection c = (HttpURLConnection) new URL(
                         "https://api.github.com/repos/chen1ncx/ThirtyThousandDays/releases/latest").openConnection();
@@ -1563,6 +2882,7 @@ public class MainActivity extends Activity {
                     }
                     JSONObject o = new JSONObject(bo.toString("UTF-8"));
                     tag = o.optString("tag_name", "");
+                    notes = o.optString("body", "");
                     JSONArray assets = o.optJSONArray("assets");
                     if (assets != null && assets.length() > 0) {
                         url = assets.getJSONObject(0).optString("browser_download_url", null);
@@ -1572,7 +2892,7 @@ public class MainActivity extends Activity {
                 err = e.getClass().getSimpleName();
             }
             Log.d("3WU", "tag=" + tag + " url=" + url + " err=" + err);
-            final String ftag = tag, furl = url, ferr = err;
+            final String ftag = tag, furl = url, ferr = err, fnotes = notes;
             runOnUiThread(() -> {
                 if (ferr != null) {
                     status.setText("检查失败：" + ferr + "\n请确认手表网络");
@@ -1582,6 +2902,16 @@ public class MainActivity extends Activity {
                 if (latest.isEmpty()) {
                     status.setText("还没有发布版本");
                     return;
+                }
+                String shownNotes = (fnotes != null && !fnotes.trim().isEmpty())
+                        ? fnotes.trim() : localChangelog(versionName());
+                if (!shownNotes.isEmpty()) {
+                    String head = (latest != null && !latest.isEmpty()
+                            ? "v" + latest + "\n\n" : "本版更新\n\n") + shownNotes;
+                    logBody.setText(head);
+                    logTitle.setVisibility(View.VISIBLE);
+                    logScroll.setVisibility(View.VISIBLE);
+                    logScroll.post(() -> logScroll.scrollTo(0, 0));
                 }
                 if (cmpVersion(latest, versionName()) > 0 && furl != null) {
                     status.setText("发现新版本 " + latest);
@@ -1676,6 +3006,78 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    // ---------- 隐私政策 ----------
+    static final String PRIVACY_TEXT =
+            "3万天 隐私政策\n" +
+            "更新日期：2026 年 12 月\n\n" +
+            "一、我们收集什么\n" +
+            "1. 生日日期\n" +
+            "用于计算你已经活了多少天。只保存在你的手表本地，不会上传。\n\n" +
+            "2. 日记内容\n" +
+            "你写下的小日记。只保存在手表本地，不会上传。\n\n" +
+            "3. 漂流瓶\n" +
+            "写给未来的自己的文字与瓶子名称。只保存在手表本地，不会上传。\n\n" +
+            "4. 成就与设置\n" +
+            "已解锁的成就、主题色、字体、屏幕形状等偏好。只保存在本地。\n\n" +
+            "5. 反馈内容（仅当你主动提交）\n" +
+            "你填写的反馈文字，以及为了定位问题而附带的信息：\n" +
+            "· 7 位随机用户 ID（不含任何身份信息）\n" +
+            "· 应用版本号\n" +
+            "· 设备型号与厂商\n" +
+            "· 系统版本\n" +
+            "· 屏幕分辨率与像素密度\n" +
+            "· 屏幕形状（圆屏/方屏）\n" +
+            "· 界面字体设置\n" +
+            "反馈通过 Supabase 存储，仅开发者本人可查看。\n\n" +
+            "二、我们不收集什么\n" +
+            "· 不收集你的姓名、手机号、邮箱、位置、通讯录\n" +
+            "· 不读取相册、麦克风、摄像头\n" +
+            "· 不含任何广告 SDK、统计 SDK\n" +
+            "· 不做用户画像，不向任何第三方出售或共享数据\n\n" +
+            "三、网络请求\n" +
+            "应用只在两种情况下联网：\n" +
+            "1. 检查更新：向 GitHub 查询最新版本号\n" +
+            "2. 提交反馈：向 Supabase 写入你填写的反馈\n" +
+            "除此之外，应用完全离线运行。\n\n" +
+            "四、数据保存多久\n" +
+            "· 本地数据：直到你卸载应用或在应用内清除\n" +
+            "· 反馈数据：开发者查看并处理问题后保留，可随时申请删除\n\n" +
+            "五、你的权利\n" +
+            "· 你可以随时在应用内删除日记、漂流瓶等内容\n" +
+            "· 卸载应用会清除全部本地数据\n" +
+            "· 如需删除已提交的反馈，可通过下方方式联系开发者\n\n" +
+            "六、个人信息\n" +
+            "· 应用不收集姓名、手机号、邮箱等可识别身份的信息\n" +
+            "· 反馈中的 7 位用户 ID 由本地随机生成，无法反查到具体个人\n" +
+            "· 你可以选择不提交反馈，这不影响应用的任何功能\n" +
+            "· 设备信息仅在提交反馈时附带，用于定位显示与兼容性问题\n\n" +
+            "七、联系方式\n" +
+            "QQ 群：1137972624\n" +
+            "反馈入口：设置 → 反馈\n\n" +
+            "八、政策变更\n" +
+            "如果本政策发生变更，会在应用内更新并注明更新日期。\n";
+
+    void buildPrivacy() {
+        nav = 22;
+        root.removeAllViews();
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
+        col.addView(head("隐私政策", "返回", this::buildAbout));
+
+        TextView body = tv(PRIVACY_TEXT, 8.5f, 0xFFBFC5D2, false);
+        body.setLineSpacing(dp(2), 1f);
+        col.addView(body, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
+        bottomSafe(col);
+
+        sv.addView(col);
+        root.addView(sv);
+        addIndicator(sv);
+    }
+
     void buildAbout() {
         nav = 3;
         root.removeAllViews();
@@ -1695,9 +3097,11 @@ public class MainActivity extends Activity {
             iconTapAt = now;
             int n = ++iconTaps;
             if (n == 5) unlockAch("developer");
-            if (n >= 10) {
+            if (n == 10) unlockAch("persist");
+            if (n >= 20) {
                 iconTaps = 0;
-                unlockAch("persist");
+                unlockAch("egg");
+                buildDeviceInfo();
             }
         });
         col.addView(icon, lp(dp(48), dp(48), 4));
@@ -1719,7 +3123,12 @@ public class MainActivity extends Activity {
         col.addView(desc, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
         col.addView(author, lp(ViewGroup.LayoutParams.WRAP_CONTENT, -1, 10));
         col.addView(credit, lp(ViewGroup.LayoutParams.WRAP_CONTENT, -1, 4));
-        col.addView(rowItem("开放源代码许可", this::buildLicenses), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 12));
+        TextView fb = tv("反馈：QQ群 1137972624", 9, MUTED, false);
+        fb.setGravity(Gravity.CENTER);
+        col.addView(fb, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+
+        col.addView(rowItem("隐私政策", this::buildPrivacy), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 8));
+        col.addView(rowItem("开放源代码许可", this::buildLicenses), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 8));
 
         sv.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(sv);
@@ -2055,6 +3464,47 @@ public class MainActivity extends Activity {
                     return true;
             }
             return true;
+        }
+    }
+
+    class Switch extends View {
+        boolean on;
+        float prog;
+        final Paint sp2 = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Switch(boolean start) {
+            super(MainActivity.this);
+            on = start;
+            prog = start ? 1f : 0f;
+            setClickable(true);
+        }
+
+        void toggle() {
+            on = !on;
+            ValueAnimator a = ValueAnimator.ofFloat(prog, on ? 1f : 0f);
+            a.setDuration(180);
+            a.addUpdateListener(x -> {
+                prog = (float) x.getAnimatedValue();
+                invalidate();
+            });
+            a.start();
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float h = getHeight(), w = getWidth();
+            float th = Math.min(h, dp(26)), ty = (h - th) / 2f;
+            float r = th / 2f;
+            sp2.setColor(0xFF3A4152);
+            c.drawRoundRect(new RectF(0, ty, w, ty + th), r, r, sp2);
+            sp2.setColor(pal.primary);
+            sp2.setAlpha((int) (255 * prog));
+            c.drawRoundRect(new RectF(0, ty, w, ty + th), r, r, sp2);
+            sp2.setAlpha(255);
+            float kr = r - dp(3);
+            float kx = dp(3) + kr + (w - 2 * dp(3) - 2 * kr) * prog;
+            sp2.setColor(0xFFFFFFFF);
+            c.drawCircle(kx, ty + r, kr, sp2);
         }
     }
 
