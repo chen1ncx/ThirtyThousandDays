@@ -50,6 +50,7 @@ import android.widget.Toast;
 import android.widget.TextView;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -225,6 +226,13 @@ public class MainActivity extends Activity {
         }
         if (birth == null) buildPicker();
         else buildMain();
+        if (nav != 0 && nav != 1) glassifyIfDeepPage();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
+        super.onRequestPermissionsResult(req, perms, res);
+        if (req == 77) buildFontPicker();
     }
 
     @Override
@@ -295,27 +303,29 @@ public class MainActivity extends Activity {
     }
 
     static final float TYPE_SCALE = 0.95f;
-    Typeface pixelFace;
+    Typeface miRegular, miMedium;
 
     float typeScale() {
-        boolean mc = prefs != null && prefs.getBoolean("mcFont", false);
-        return mc ? 1.045f : TYPE_SCALE;
+        return TYPE_SCALE;
     }
 
     Typeface uiTypeface(boolean medium) {
-        if (prefs != null && prefs.getBoolean("mcFont", false)) {
-            if (pixelFace == null) {
-                try {
-                    pixelFace = getResources().getFont(R.font.pixel);
-                } catch (Throwable t) {
-                    pixelFace = Typeface.MONOSPACE;
-                }
+        Typeface cf = loadCustomFace();
+        if (cf != null) return cf;
+
+        if (miRegular == null) {
+            try {
+                miRegular = getResources().getFont(R.font.misans);
+            } catch (Throwable ignored) {
+                miRegular = Typeface.create("sans-serif", Typeface.NORMAL);
             }
-            return pixelFace;
+            try {
+                miMedium = getResources().getFont(R.font.misans_medium);
+            } catch (Throwable ignored) {
+                miMedium = Typeface.create("sans-serif-medium", Typeface.NORMAL);
+            }
         }
-        return medium
-                ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                : Typeface.create("sans-serif", Typeface.NORMAL);
+        return medium ? miMedium : miRegular;
     }
 
     TextView tv(String s, float sizeSp, int color, boolean medium) {
@@ -368,6 +378,8 @@ public class MainActivity extends Activity {
     }
 
     Bitmap lastPageRaw;
+    Bitmap glassBackdrop;
+    int glassBackdropNav = -1;
 
     Bitmap snapshotRoot() {
         try {
@@ -388,8 +400,14 @@ public class MainActivity extends Activity {
         if (root.getChildCount() == 0) return;
         if (root.getChildCount() == 1 && "glasshost".equals(root.getChildAt(0).getTag())) return;
 
+        final boolean reentry = glassBackdropNav == n;
+        if (!reentry) {
+            glassBackdrop = lastPageRaw == null ? null : blurBitmap(lastPageRaw, 24f);
+            glassBackdropNav = n;
+        }
+
         FrameLayout host = new FrameLayout(this);
-        Bitmap bd = lastPageRaw == null ? null : blurBitmap(lastPageRaw, 24f);
+        Bitmap bd = glassBackdrop;
         if (bd != null) {
             ImageView bg = new ImageView(this);
             bg.setImageBitmap(bd);
@@ -425,13 +443,15 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         host.setTag("glasshost");
 
-        // 进入动画：背景淡入 + 面板上滑
-        host.setAlpha(0f);
-        panel.setTranslationY(dp(22));
-        panel.setAlpha(0f);
-        host.animate().alpha(1f).setDuration(170).start();
-        panel.animate().translationY(0f).alpha(1f).setDuration(250)
-                .setInterpolator(new DecelerateInterpolator(1.7f)).start();
+        // 只有真正进入新页面才播动画；同页重建（切主题、切开关）不播
+        if (!reentry) {
+            host.setAlpha(0f);
+            panel.setTranslationY(dp(22));
+            panel.setAlpha(0f);
+            host.animate().alpha(1f).setDuration(170).start();
+            panel.animate().translationY(0f).alpha(1f).setDuration(250)
+                    .setInterpolator(new DecelerateInterpolator(1.7f)).start();
+        }
     }
 
     void tap(View v, final Runnable r) {
@@ -444,6 +464,25 @@ public class MainActivity extends Activity {
                 log("click", label);
             }
             if (nav != 0) lastPageRaw = snapshotRoot();
+
+            // 返回/完成：先播退场动画再切页
+            String label = "";
+            if (v instanceof TextView) {
+                CharSequence cs = ((TextView) v).getText();
+                label = cs == null ? "" : cs.toString().trim();
+            }
+            boolean isBack = label.equals("返回") || label.equals("完成");
+            final View current = root.getChildCount() > 0 ? root.getChildAt(0) : null;
+            if (isBack && current != null) {
+                current.animate().alpha(0f).translationY(dp(18))
+                        .setDuration(150)
+                        .withEndAction(() -> {
+                            r.run();
+                            glassifyIfDeepPage();
+                        }).start();
+                return;
+            }
+
             r.run();
             glassifyIfDeepPage();
         });
@@ -969,6 +1008,7 @@ public class MainActivity extends Activity {
 
     void buildMain() {
         nav = 0;
+        settingsBackdrop = null;
         settingsCache = null;
         settingsScrollY = 0;
         settingsSv = null;
@@ -1666,7 +1706,7 @@ public class MainActivity extends Activity {
     }
 
     static final int IC_CAL = 0, IC_WATCH = 1, IC_UPDATE = 2, IC_PALETTE = 3,
-            IC_STAR = 4, IC_HEART = 5, IC_CHAT = 6, IC_INFO = 7;
+            IC_STAR = 4, IC_HEART = 5, IC_CHAT = 6, IC_INFO = 7, IC_FONT = 8;
 
     class MiniIcon extends View {
         final int type;
@@ -1711,14 +1751,23 @@ public class MainActivity extends Activity {
                     c.drawLine(cx, cy + u * 0.45f, cx + u * 0.5f, cy - u * 0.05f, p);
                     c.drawLine(cx - u * 0.85f, cy + u * 1.1f, cx + u * 0.85f, cy + u * 1.1f, p);
                     break;
-                case IC_PALETTE:
-                    c.drawCircle(cx, cy, u * 0.95f, p);
+                case IC_PALETTE: {
+                    // 调色板：圆盘挖掉一个拇指孔，盘面点几坨颜料
+                    Path base = new Path();
+                    base.addCircle(cx - u * 0.08f, cy, u * 0.92f, Path.Direction.CW);
+                    Path bite = new Path();
+                    bite.addCircle(cx + u * 0.62f, cy + u * 0.62f, u * 0.40f, Path.Direction.CW);
+                    base.op(bite, Path.Op.DIFFERENCE);
+                    c.drawPath(base, p);
+
                     p.setStyle(Paint.Style.FILL);
-                    c.drawCircle(cx - u * 0.38f, cy - u * 0.28f, u * 0.16f, p);
-                    c.drawCircle(cx + u * 0.3f, cy - u * 0.35f, u * 0.16f, p);
-                    c.drawCircle(cx + u * 0.1f, cy + u * 0.42f, u * 0.16f, p);
+                    c.drawCircle(cx - u * 0.42f, cy - u * 0.30f, u * 0.13f, p);
+                    c.drawCircle(cx + u * 0.06f, cy - u * 0.46f, u * 0.13f, p);
+                    c.drawCircle(cx + u * 0.46f, cy - u * 0.14f, u * 0.13f, p);
+                    c.drawCircle(cx - u * 0.16f, cy + u * 0.30f, u * 0.13f, p);
                     p.setStyle(Paint.Style.STROKE);
                     break;
+                }
                 case IC_STAR: {
                     android.graphics.Path path = new android.graphics.Path();
                     for (int i = 0; i < 10; i++) {
@@ -1745,6 +1794,17 @@ public class MainActivity extends Activity {
                     c.drawRoundRect(r, u * 0.35f, u * 0.35f, p);
                     c.drawLine(cx - u * 0.35f, cy + u * 0.55f, cx - u * 0.5f, cy + u * 1.0f, p);
                     break;
+                case IC_FONT: {
+                    Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+                    tp.setColor(p.getColor());
+                    tp.setTextAlign(Paint.Align.CENTER);
+                    tp.setTypeface(uiTypeface(true));
+                    tp.setTextSize(u * 1.9f);
+                    c.drawText("A", cx, cy + u * 0.62f, tp);
+                    p.setStyle(Paint.Style.STROKE);
+                    c.drawLine(cx - u * 0.7f, cy + u * 0.95f, cx + u * 0.7f, cy + u * 0.95f, p);
+                    break;
+                }
                 default:
                     c.drawCircle(cx, cy, u * 0.95f, p);
                     p.setStyle(Paint.Style.FILL);
@@ -1879,6 +1939,8 @@ public class MainActivity extends Activity {
             }), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
             sl.addView(rowItem("反馈", IC_CHAT, this::buildFeedback), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
             sl.addView(rowItem("关于", IC_INFO, this::buildAbout), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+            View tail = new View(this);
+            sl.addView(tail, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18)));
             listView = sl;
             settingsSl = sl;
             final ScrollBar sb = new ScrollBar(sl);
@@ -1901,6 +1963,8 @@ public class MainActivity extends Activity {
             }), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
             list.addView(rowItem("反馈", IC_CHAT, this::buildFeedback), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
             list.addView(rowItem("关于", IC_INFO, this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
+            list.setPadding(0, 0, 0, dp(18));
+            sc.setClipToPadding(false);
             sc.addView(list);
             listView = sc;
             settingsSv = sc;
@@ -1919,7 +1983,7 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
         View scrim = new View(this);
-        scrim.setBackgroundColor(0x8C000000);
+        scrim.setBackgroundColor(0x5C000000);
         host.addView(scrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -2061,6 +2125,165 @@ public class MainActivity extends Activity {
         recreate();
     }
 
+
+    // ---------- 自定义字体 ----------
+    Typeface customFace;
+
+    String customFontPath() {
+        String pth = prefs.getString("customFont", null);
+        if (pth == null) return null;
+        File f = new File(pth);
+        return f.exists() ? pth : null;
+    }
+
+    String customFontName() {
+        String pth = customFontPath();
+        if (pth == null) return "使用内置 MiSans";
+        return new File(pth).getName();
+    }
+
+    Typeface loadCustomFace() {
+        String pth = customFontPath();
+        if (pth == null) return null;
+        if (customFace == null) {
+            try {
+                customFace = Typeface.createFromFile(pth);
+            } catch (Throwable t) {
+                customFace = null;
+            }
+        }
+        return customFace;
+    }
+
+    java.util.List<File> scanFonts() {
+        java.util.Map<String, File> uniq = new java.util.LinkedHashMap<>();
+        // 1) 全局扫描：MediaStore 里所有 .ttf/.otf
+        try {
+            String[] proj = {android.provider.MediaStore.Files.FileColumns.DATA,
+                    android.provider.MediaStore.Files.FileColumns.DISPLAY_NAME};
+            String sel = android.provider.MediaStore.Files.FileColumns.DATA + " LIKE ? OR "
+                    + android.provider.MediaStore.Files.FileColumns.DATA + " LIKE ?";
+            android.database.Cursor cur = getContentResolver().query(
+                    android.provider.MediaStore.Files.getContentUri("external"),
+                    proj, sel, new String[]{"%.ttf", "%.otf"}, null);
+            if (cur != null) {
+                while (cur.moveToNext()) {
+                    String path = cur.getString(0);
+                    if (path == null) continue;
+                    File f = new File(path);
+                    if (f.isFile()) uniq.put(path, f);
+                }
+                cur.close();
+            }
+        } catch (Throwable ignored) {
+        }
+        // 2) 常见目录兜底
+        java.util.List<File> dirs = new java.util.ArrayList<>();
+        try {
+            File ext = getExternalFilesDir(null);
+            if (ext != null) dirs.add(new File(ext, "fonts"));
+        } catch (Throwable ignored) {
+        }
+        dirs.add(new File("/sdcard/Download"));
+        dirs.add(new File("/sdcard/Download/DSH-Go"));
+        dirs.add(new File("/sdcard/Fonts"));
+        dirs.add(new File("/sdcard/Documents"));
+        for (File d : dirs) {
+            File[] fs = d.listFiles();
+            if (fs == null) continue;
+            for (File f : fs) {
+                String n = f.getName().toLowerCase();
+                if (f.isFile() && (n.endsWith(".ttf") || n.endsWith(".otf"))) {
+                    uniq.put(f.getAbsolutePath(), f);
+                }
+            }
+        }
+        return new java.util.ArrayList<>(uniq.values());
+    }
+
+    void applyCustomFont(File src) {
+        try {
+            File dst = new File(getFilesDir(), "custom_font" + (src.getName().endsWith(".otf") ? ".otf" : ".ttf"));
+            java.io.FileInputStream in = new java.io.FileInputStream(src);
+            java.io.FileOutputStream out = new java.io.FileOutputStream(dst);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            in.close();
+            out.close();
+            customFace = null;
+            prefs.edit().putString("customFont", dst.getAbsolutePath()).apply();
+            Toast.makeText(this, "已应用：" + src.getName(), Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "失败：" + t.getClass().getSimpleName(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    void buildFontPicker() {
+        nav = 23;
+        if (android.os.Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE}, 77);
+        }
+        root.removeAllViews();
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), sdp(10));
+        col.addView(head("自定义字体", "返回", this::buildThemes));
+
+        col.addView(tv("只显示 .ttf / .otf 文件", 8.5f, MUTED, false),
+                lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
+        col.addView(tv("把字体放到 手机存储/Download 或 Android/data/"
+                        + getPackageName() + "/files/fonts", 8, MUTED, false),
+                lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 4));
+
+        // 恢复默认
+        View def = rowItem("使用内置 MiSans", IC_FONT, () -> {
+            prefs.edit().remove("customFont").apply();
+            customFace = null;
+            Toast.makeText(this, "已恢复内置字体", Toast.LENGTH_SHORT).show();
+            buildThemes();
+        });
+        add(col, def, sdp(50), 10);
+
+        java.util.List<File> fonts = scanFonts();
+        if (fonts.isEmpty()) {
+            LinearLayout empty = column();
+            empty.setBackground(round(CARD, 16));
+            empty.setPadding(dp(14), dp(12), dp(14), dp(12));
+            empty.addView(tv("没找到字体文件", 9.5f, TEXT, false));
+            empty.addView(tv("按上面的路径放一个 .ttf 再进来", 8.5f, MUTED, false),
+                    lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 3));
+            add(col, empty, -1, 8);
+        } else {
+            for (final File f : fonts) {
+                LinearLayout r = row();
+                r.setBackground(rowCardBg());
+                r.setPadding(dp(12), 0, dp(12), 0);
+                LinearLayout t = column();
+                t.addView(tv(f.getName(), 11.5f, TEXT, true));
+                t.addView(tv(f.getParent().replace("/sdcard", "手机存储"), 8, MUTED, false),
+                        lp(ViewGroup.LayoutParams.WRAP_CONTENT, -1, 2));
+                r.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+                tap(r, () -> {
+                    applyCustomFont(f);
+                    buildThemes();
+                });
+                pressFx(r);
+                add(col, r, sdp(52), 6);
+            }
+        }
+
+        bottomSafe(col);
+        sv.addView(col);
+        root.addView(sv);
+        addIndicator(sv);
+        glassifyIfDeepPage();
+    }
+
     void buildThemes() {
         nav = 2;
         root.removeAllViews();
@@ -2068,32 +2291,29 @@ public class MainActivity extends Activity {
         col.setPadding(sidePad(), topPad(12), sidePad(), 0);
         col.addView(head("主题色", "返回", this::buildSettings));
         View topSpace = new View(this);
-        col.addView(topSpace, new LinearLayout.LayoutParams(1, 0, 1f));
+        col.addView(topSpace, new LinearLayout.LayoutParams(1, 0, 0.45f));
         PaletteView pv = new PaletteView();
         col.addView(pv, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(112), 0));
 
         LinearLayout fontRow = row();
-        fontRow.setBackground(round(CARD, 18));
-        fontRow.setPadding(dp(14), dp(8), dp(14), dp(8));
-        LinearLayout texts = column();
-        texts.addView(tv("像素字体", 12, TEXT, true));
-        final boolean mc = prefs.getBoolean("mcFont", false);
-        texts.addView(tv(mc ? "已启用" : "启用", 9.5f, MUTED, false),
-                lp(ViewGroup.LayoutParams.WRAP_CONTENT, -1, 2));
-        fontRow.addView(texts, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        final Switch sw = new Switch(mc);
-        fontRow.addView(sw, new LinearLayout.LayoutParams(dp(48), dp(26)));
-        Runnable doToggle = () -> {
-            prefs.edit().putBoolean("mcFont", !sw.on).apply();
-            sw.toggle();
-            fontRow.postDelayed(this::buildThemes, 200);
-        };
-        tap(fontRow, doToggle);
-        tap(sw, doToggle);
-        col.addView(fontRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(54), 10));
+        fontRow.setBackground(rowCardBg());
+        fontRow.setPadding(dp(12), 0, dp(12), 0);
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(glassBadge());
+        badge.addView(new MiniIcon(IC_FONT), new FrameLayout.LayoutParams(sdp(18), sdp(18), Gravity.CENTER));
+        fontRow.addView(badge, new LinearLayout.LayoutParams(sdp(30), sdp(30)));
+        LinearLayout ftexts = column();
+        ftexts.addView(tv("自定义字体", 12.5f, TEXT, true));
+        LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, -2, 1f);
+        flp.leftMargin = dp(10);
+        fontRow.addView(ftexts, flp);
+        fontRow.addView(tv("\u203A", 16, 0x66FFFFFF, false));
+        tap(fontRow, this::buildFontPicker);
+        pressFx(fontRow);
+        col.addView(fontRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(50), 10));
 
         View bottomSpace = new View(this);
-        col.addView(bottomSpace, new LinearLayout.LayoutParams(1, 0, 1f));
+        col.addView(bottomSpace, new LinearLayout.LayoutParams(1, 0, 1.55f));
         root.addView(col);
             if (nav != 0 && nav != 1) glassifyIfDeepPage();
 }
@@ -2197,6 +2417,8 @@ public class MainActivity extends Activity {
         TextView third = tv("本应用不捆绑任何第三方库，界面全部基于 Android 平台原生 API 绘制。\n\n"
                 + "Android 平台组件\nApache License 2.0\n© The Android Open Source Project\n\n"
                 + "「历史上的今天」数据\n来自开源项目 60s（github.com/vikiboss/60s），按其仓库许可使用。\n\n"
+                + "MiSans 字体\n© 小米科技，遵循 MiSans 字体知识产权许可协议，\n可免费用于商业用途，已按 GB2312 一级字集裁剪后内置。\n"
+                + "来源：hyperos.mi.com/font\n\n"
                 + "完整源码与许可文件：\ngithub.com/chen1ncx/ThirtyThousandDays", 8.5f, 0xFFBFC5D2, false);
         third.setLineSpacing(dp(2), 1f);
         body.addView(third, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
@@ -3028,7 +3250,7 @@ public class MainActivity extends Activity {
                             .put("resolution", screenRes())
                             .put("density", densityStr())
                             .put("shape", roundScreen ? "round" : "square")
-                            .put("font", prefs.getBoolean("mcFont", false) ? "pixel" : "default")
+                            .put("font", "misans")
                             .put("logs", logsText());
                     HttpURLConnection c = (HttpURLConnection) new URL(FB_URL).openConnection();
                     c.setConnectTimeout(10000);
@@ -3154,7 +3376,7 @@ public class MainActivity extends Activity {
             this.title = title;
             Typeface f = null;
             try {
-                f = getResources().getFont(R.font.pixel);
+                f = getResources().getFont(R.font.misans_medium);
             } catch (Throwable ignored) {
             }
             face = f != null ? f : uiTypeface(true);
@@ -3239,6 +3461,7 @@ public class MainActivity extends Activity {
         if (nav == 20) buildPomodoroSettings();
         if (nav == 21) buildFeedback();
         if (nav == 22) buildPrivacy();
+        if (nav == 23) buildFontPicker();
     }
 
     String diaryKey(LocalDate d) {
@@ -3475,7 +3698,10 @@ public class MainActivity extends Activity {
             "写给未来的自己的文字与瓶子名称。只保存在手表本地，不会上传。\n\n" +
             "4. 成就与设置\n" +
             "已解锁的成就、主题色、字体、屏幕形状等偏好。只保存在本地。\n\n" +
-            "5. 反馈内容（仅当你主动提交）\n" +
+            "5. 字体\n" +
+            "应用内置 MiSans 字体。你也可以在应用内添加自己的 .ttf / .otf 字体，\n" +
+            "该字体文件会被复制到应用私有目录，不会上传到任何服务器。\n\n" +
+            "6. 反馈内容（仅当你主动提交）\n" +
             "你填写的反馈文字，以及为了定位问题而附带的信息：\n" +
             "· 7 位随机用户 ID（不含任何身份信息）\n" +
             "· 应用版本号\n" +
@@ -3484,16 +3710,17 @@ public class MainActivity extends Activity {
             "· 屏幕分辨率与像素密度\n" +
             "· 屏幕形状（圆屏/方屏）\n" +
             "· 界面字体设置\n" +
-            "反馈通过 Supabase 存储，仅开发者本人可查看。\n\n" +
+            "反馈通过腾讯云开发 CloudBase（中国上海节点）存储，仅开发者本人可查看。\n\n" +
             "二、我们不收集什么\n" +
             "· 不收集你的姓名、手机号、邮箱、位置、通讯录\n" +
             "· 不读取相册、麦克风、摄像头\n" +
+            "· 仅在选择自定义字体时读取字体文件（.ttf/.otf），不读取其他文件\n" +
             "· 不含任何广告 SDK、统计 SDK\n" +
             "· 不做用户画像，不向任何第三方出售或共享数据\n\n" +
             "三、网络请求\n" +
             "应用只在两种情况下联网：\n" +
             "1. 检查更新：向 GitHub 查询最新版本号\n" +
-            "2. 提交反馈：向 Supabase 写入你填写的反馈\n" +
+            "2. 提交反馈：向腾讯云开发 CloudBase（中国上海）写入你填写的反馈\n" +
             "除此之外，应用完全离线运行。\n\n" +
             "四、数据保存多久\n" +
             "· 本地数据：直到你卸载应用或在应用内清除\n" +
