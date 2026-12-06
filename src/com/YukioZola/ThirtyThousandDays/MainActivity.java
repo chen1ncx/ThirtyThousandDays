@@ -1015,6 +1015,15 @@ public class MainActivity extends Activity {
         settingsSl = null;
         lastDay = dayNumber();
         root.removeAllViews();
+
+        // 主界面底色：顶部带一点主色光的深色渐变，和设置页玻璃呼应
+        View pageBg = new View(this);
+        GradientDrawable bgd = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{(pal.primary & 0x00FFFFFF) | 0x1F000000, 0xFF0B0C0F});
+        pageBg.setBackground(bgd);
+        root.addView(pageBg, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         final ScalingList slv = roundScreen ? new ScalingList(dp(10)) : null;
         BounceScrollView sv = new BounceScrollView();
         sv.setVerticalScrollBarEnabled(false);
@@ -1143,7 +1152,7 @@ public class MainActivity extends Activity {
         // stage card
         LinearLayout stageCard = column();
         stageCard.setPadding(dp(14), dp(12), dp(14), dp(13));
-        stageCard.setBackground(round(CARD, 22));
+        stageCard.setBackground(rowCardBg());
 
         LinearLayout stageTop = row();
         TextView stLabel = tv("第 " + (stage + 1) + " 个历程", 10, pal.primary, true);
@@ -1170,7 +1179,7 @@ public class MainActivity extends Activity {
         // grid card
         LinearLayout gridCard = column();
         gridCard.setPadding(dp(14), dp(12), dp(14), dp(13));
-        gridCard.setBackground(round(CARD, 22));
+        gridCard.setBackground(rowCardBg());
         LinearLayout gridTop = row();
         TextView gLabel = tv("人生格子", 10, TEXT, true);
         TextView gHint = tv("1 格 = 100 天", 8, MUTED, false);
@@ -1184,13 +1193,13 @@ public class MainActivity extends Activity {
         // stats
         LinearLayout statsCard = column();
         statsCard.setPadding(dp(14), dp(9), dp(14), dp(10));
-        statsCard.setBackground(round(CARD, 18));
+        statsCard.setBackground(rowCardBg());
         statsCard.addView(statRow("还剩", Math.max(0, remain) + " 天", 0));
         statsCard.addView(statRow("距生日", toBirthday() + " 天", 7));
 
         final LinearLayout cdCard = column();
         cdCard.setPadding(dp(14), dp(10), dp(14), dp(10));
-        cdCard.setBackground(round(CARD, 18));
+        cdCard.setBackground(rowCardBg());
         LinearLayout cdHead = row();
         TextView cdTitle = tv("倒数日", 9, MUTED, false);
         cdTitle.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -1277,7 +1286,7 @@ public class MainActivity extends Activity {
         add(body, gridCard, -1, 8);
         add(body, statsCard, -1, 8);
         LinearLayout bottleCard = row();
-        bottleCard.setBackground(round(CARD, 18));
+        bottleCard.setBackground(rowCardBg());
         bottleCard.setPadding(dp(14), dp(10), dp(14), dp(10));
         BottleIcon bottleIcon = new BottleIcon();
         bottleCard.addView(bottleIcon, new LinearLayout.LayoutParams(dp(30), dp(30)));
@@ -1291,7 +1300,7 @@ public class MainActivity extends Activity {
         add(body, bottleCard, -1, 8);
 
         LinearLayout pomoCard = row();
-        pomoCard.setBackground(round(CARD, 18));
+        pomoCard.setBackground(rowCardBg());
         pomoCard.setPadding(dp(14), dp(10), dp(14), dp(10));
         LinearLayout pomoTexts = column();
         pomoTexts.addView(tv("番茄钟", 12, TEXT, true));
@@ -1658,36 +1667,37 @@ public class MainActivity extends Activity {
         }
     }
 
+    android.renderscript.RenderScript rsCache;
+
     Bitmap blurBitmap(Bitmap src, float radius) {
         try {
-            android.renderscript.RenderScript rs = android.renderscript.RenderScript.create(this);
+            if (rsCache == null) {
+                rsCache = android.renderscript.RenderScript.create(getApplicationContext());
+            }
+            // 先缩小再模糊，速度快很多
+            int w = src.getWidth(), h = src.getHeight();
+            int sw = Math.max(1, w / 3), sh = Math.max(1, h / 3);
+            Bitmap small = Bitmap.createScaledBitmap(src, sw, sh, true);
+
             android.renderscript.Allocation in =
-                    android.renderscript.Allocation.createFromBitmap(rs, src);
+                    android.renderscript.Allocation.createFromBitmap(rsCache, small);
             android.renderscript.Allocation out =
-                    android.renderscript.Allocation.createTyped(rs, in.getType());
+                    android.renderscript.Allocation.createTyped(rsCache, in.getType());
             android.renderscript.ScriptIntrinsicBlur blur =
-                    android.renderscript.ScriptIntrinsicBlur.create(rs,
-                            android.renderscript.Element.U8_4(rs));
+                    android.renderscript.ScriptIntrinsicBlur.create(rsCache,
+                            android.renderscript.Element.U8_4(rsCache));
             blur.setRadius(Math.min(25f, Math.max(1f, radius)));
             blur.setInput(in);
             blur.forEach(out);
-            out.copyTo(src);
-            rs.destroy();
-            return src;
+            out.copyTo(small);
+            in.destroy();
+            out.destroy();
+            blur.destroy();
+
+            return Bitmap.createScaledBitmap(small, w, h, true);
         } catch (Throwable t) {
             return src;
         }
-    }
-
-    void shadowize(final View v, final float radiusDp, float elevDp) {
-        v.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline o) {
-                o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(radiusDp));
-            }
-        });
-        v.setClipToOutline(false);
-        v.setElevation(dp(elevDp));
     }
 
     void pressFx(final View v) {
@@ -3516,7 +3526,7 @@ public class MainActivity extends Activity {
     }
 
     static final String[][] CHANGELOG = {
-            {"2.0_beta", "· 新增番茄钟：学习 / 短休息 / 长休息、轮次统计、到点震动提醒\n"
+            {"2.0", "· 新增番茄钟：学习 / 短休息 / 长休息、轮次统计、到点震动提醒\n"
                     + "· 番茄钟方屏沿圆角描边，圆屏满屏圆环，左右滑动切换计时与设置\n"
                     + "· 新增漂流瓶：写给未来的自己，可给瓶子命名，到期后才会显示内容\n"
                     + "· 新增反馈功能：显示 7 位用户 ID，自动附带机型、系统、分辨率、屏幕形状与运行日志\n"
