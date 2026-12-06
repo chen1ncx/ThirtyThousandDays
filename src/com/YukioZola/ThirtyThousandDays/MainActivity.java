@@ -3343,23 +3343,27 @@ public class MainActivity extends Activity {
         final TextView logTitle = tv("更新日志", 9, MUTED, false);
         final TextView logBody = tv("", 8.5f, TEXT, false);
         logBody.setLineSpacing(dp(1), 1f);
-        final ScrollView logScroll = new ScrollView(this);
-        logScroll.setVerticalScrollBarEnabled(false);
-        logScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        logScroll.addView(logBody, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         logTitle.setVisibility(View.GONE);
-        logScroll.setVisibility(View.GONE);
+        logBody.setVisibility(View.GONE);
 
         col.addView(cur, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 14));
         col.addView(status, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
         col.addView(prog, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(6), 10));
         col.addView(btn, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(38), 12));
         col.addView(logTitle, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 14));
-        col.addView(logScroll, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(120), 6));
-        root.addView(col);
+        col.addView(logBody, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 6));
+        bottomSafe(col);
 
-        checkUpdate(status, btn, prog, logTitle, logBody, logScroll);
+        // 整页一个滚动容器，避免日志区单独滚动
+        ScrollView pageScroll = new ScrollView(this);
+        pageScroll.setVerticalScrollBarEnabled(false);
+        pageScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        pageScroll.addView(col, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(pageScroll);
+        addIndicator(pageScroll);
+
+        checkUpdate(status, btn, prog, logTitle, logBody, pageScroll);
             if (nav != 0 && nav != 1) glassifyIfDeepPage();
 }
 
@@ -3546,7 +3550,7 @@ public class MainActivity extends Activity {
     }
 
     void checkUpdate(final TextView status, final TextView btn, final Bar prog,
-                     final TextView logTitle, final TextView logBody, final ScrollView logScroll) {
+                     final TextView logTitle, final TextView logBody, final View logScroll) {
         new Thread(() -> {
             String tag = null, url = null, err = null, notes = null;
             try {
@@ -3594,6 +3598,7 @@ public class MainActivity extends Activity {
                 String shownNotes = (fnotes != null && !fnotes.trim().isEmpty())
                         ? fnotes.trim() : localChangelog(versionName());
                 if (!shownNotes.isEmpty()) {
+                    logBody.setVisibility(View.VISIBLE);
                     String head = (latest != null && !latest.isEmpty()
                             ? "v" + latest + "\n\n" : "本版更新\n\n") + shownNotes;
                     logBody.setText(head);
