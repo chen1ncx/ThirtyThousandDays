@@ -15,6 +15,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Outline;
 import android.graphics.Path;
 import android.graphics.PathMeasure;
 import android.graphics.RectF;
@@ -33,6 +34,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.VelocityTracker;
 import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
@@ -174,15 +176,15 @@ public class MainActivity extends Activity {
         root.setSoundEffectsEnabled(false);
         setContentView(root);
 
+        int shape = prefs.getInt("shape", 0);
+        roundScreen = shape == 1 || (shape == 0 && detectedRound());
+
         if (pendingNav == 13) {
             pendingNav = 0;
             buildDevice();
             return;
         }
 
-
-        int shape = prefs.getInt("shape", 0);
-        roundScreen = shape == 1 || (shape == 0 && detectedRound());
         if (roundScreen) unlockAch("roundy");
 
         if (birth != null) {
@@ -277,6 +279,16 @@ public class MainActivity extends Activity {
         return Math.round(v * density);
     }
 
+    // 以 215dp 高为基准做屏幕自适应（215dp≈本机 430px）
+    float screenScale() {
+        float hDp = getResources().getDisplayMetrics().heightPixels / density;
+        return Math.max(0.88f, Math.min(1.28f, hDp / 215f));
+    }
+
+    int sdp(float v) {
+        return Math.round(dp(v) * screenScale());
+    }
+
     float sp(float v) {
         return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v * typeScale(),
                 getResources().getDisplayMetrics());
@@ -355,6 +367,73 @@ public class MainActivity extends Activity {
         parent.addView(v, lp(ViewGroup.LayoutParams.MATCH_PARENT, hDp, topDp));
     }
 
+    Bitmap lastPageRaw;
+
+    Bitmap snapshotRoot() {
+        try {
+            int w = root.getWidth(), h = root.getHeight();
+            if (w <= 0 || h <= 0) return null;
+            Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            root.draw(new Canvas(b));
+            return b;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // 二三级页面统一套玻璃：背景模糊图 + 玻璃面板
+    void glassifyIfDeepPage() {
+        int n = nav;
+        if (n == 0 || n == 1) return;
+        if (root.getChildCount() == 0) return;
+        if (root.getChildCount() == 1 && "glasshost".equals(root.getChildAt(0).getTag())) return;
+
+        FrameLayout host = new FrameLayout(this);
+        Bitmap bd = lastPageRaw == null ? null : blurBitmap(lastPageRaw, 24f);
+        if (bd != null) {
+            ImageView bg = new ImageView(this);
+            bg.setImageBitmap(bd);
+            bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            host.addView(bg, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        View scrim = new View(this);
+        scrim.setBackgroundColor(0xB0000000);
+        host.addView(scrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        GradientDrawable body = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x12FFFFFF, 0x0AFFFFFF});
+
+        FrameLayout panel = new FrameLayout(this);
+        panel.setBackground(body);
+
+        java.util.ArrayList<View> kids = new java.util.ArrayList<>();
+        for (int i = 0; i < root.getChildCount(); i++) kids.add(root.getChildAt(i));
+        root.removeAllViews();
+        for (View v : kids) {
+            panel.addView(v, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        int inset = roundScreen ? Math.round(getResources().getDisplayMetrics().widthPixels * 0.02f) : 0;
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        panelLp.setMargins(0, roundScreen ? inset : 0, 0, 0);
+        host.addView(panel, panelLp);
+        root.addView(host, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        host.setTag("glasshost");
+
+        // 进入动画：背景淡入 + 面板上滑
+        host.setAlpha(0f);
+        panel.setTranslationY(dp(22));
+        panel.setAlpha(0f);
+        host.animate().alpha(1f).setDuration(170).start();
+        panel.animate().translationY(0f).alpha(1f).setDuration(250)
+                .setInterpolator(new DecelerateInterpolator(1.7f)).start();
+    }
+
     void tap(View v, final Runnable r) {
         v.setClickable(true);
         v.setOnClickListener(x -> {
@@ -364,7 +443,9 @@ public class MainActivity extends Activity {
                 if (label.length() > 24) label = label.substring(0, 24);
                 log("click", label);
             }
+            if (nav != 0) lastPageRaw = snapshotRoot();
             r.run();
+            glassifyIfDeepPage();
         });
     }
 
@@ -565,8 +646,8 @@ public class MainActivity extends Activity {
 
         // 圆屏：满屏圆环（Wear 圆形规范）
         void drawRoundRing(Canvas canvas, float w, float h, int accent) {
-            float cx = w / 2f, cy = h * 0.44f;
-            float radius = Math.min(w, h) / 2f - dp(4);
+            float cx = w / 2f, cy = h / 2f;
+            float radius = Math.min(w, h) / 2f - dp(9);
             float stroke = dp(6);
 
             p.setStyle(Paint.Style.STROKE);
@@ -755,7 +836,8 @@ public class MainActivity extends Activity {
             pomoStartOnSettings = false;
             pager.post(() -> pager.show(1));
         }
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     View pomoTimerPage() {
         FrameLayout page = new FrameLayout(this);
@@ -859,7 +941,8 @@ public class MainActivity extends Activity {
     void buildPomodoroSettings() {
         pomoStartOnSettings = true;
         buildPomodoro();
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     EditText numField(int value) {
         EditText et = new EditText(this);
@@ -1192,6 +1275,8 @@ public class MainActivity extends Activity {
             root.addView(col);
             final ScrollBar sb = new ScrollBar(slv);
             slv.indicator = sb;
+            root.addView(sb, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         } else {
             sv.addView(body, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -1211,6 +1296,52 @@ public class MainActivity extends Activity {
                 sv.post(() -> sv.scrollTo(0, target));
             }
         }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (ev.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            float v = ev.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            if (v == 0f) v = ev.getAxisValue(MotionEvent.AXIS_SCROLL);
+            if (v != 0f) {
+                scrollActive(-v * dp(52));
+                return true;
+            }
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    void scrollActive(float dy) {
+        View target = findScrollable(root);
+        if (target == null) return;
+        if (target instanceof ScrollView) {
+            ((ScrollView) target).smoothScrollBy(0, (int) dy);
+        } else if (target instanceof ScalingList) {
+            ScalingList s = (ScalingList) target;
+            float n = Math.max(0f, Math.min(s.maxOffset(), s.offset + dy));
+            s.offset = n;
+            s.applyTransform();
+        }
+    }
+
+    View findScrollable(ViewGroup g) {
+        if (g == null) return null;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View c = g.getChildAt(i);
+            if (c.getVisibility() != View.VISIBLE) continue;
+            if (c instanceof ScrollView) {
+                View child = ((ScrollView) c).getChildAt(0);
+                if (child != null && child.getHeight() > c.getHeight()) return c;
+            } else if (c instanceof ScalingList) {
+                ScalingList s = (ScalingList) c;
+                if (s.contentHeight() > s.getHeight()) return s;
+            }
+            if (c instanceof ViewGroup) {
+                View r = findScrollable((ViewGroup) c);
+                if (r != null) return r;
+            }
+        }
+        return null;
     }
 
     void addIndicator(final ScrollView sc) {
@@ -1265,7 +1396,8 @@ public class MainActivity extends Activity {
         bottomSafe(col);
         sv.addView(col);
         root.addView(sv);
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     View statRow(String label, String value, int topDp) {
         LinearLayout r = row();
@@ -1292,7 +1424,8 @@ public class MainActivity extends Activity {
         col.addView(shapeOption("圆屏", mode == 1, 1), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(40), 6));
         col.addView(shapeOption("方屏", mode == 2, 2), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(40), 6));
         root.addView(col);
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     View shapeOption(String label, boolean active, final int mode) {
         LinearLayout r = row();
@@ -1391,7 +1524,8 @@ public class MainActivity extends Activity {
         sv.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(sv);
 
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     void clampDay() {
         int max = LocalDate.of(pkY, pkM, 1).lengthOfMonth();
@@ -1454,17 +1588,201 @@ public class MainActivity extends Activity {
         return head;
     }
 
-    View rowItem(String label, Runnable action) {
+    // ---------- 设置行：质感卡片 ----------
+    android.graphics.drawable.Drawable rowCardBg() {
+        GradientDrawable body = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x2EFFFFFF, 0x1FFFFFFF});
+        body.setCornerRadius(sdp(20));
+        return body;
+    }
+
+    android.graphics.drawable.Drawable glassBadge() {
+        GradientDrawable body = new GradientDrawable();
+        body.setShape(GradientDrawable.OVAL);
+        body.setColors(new int[]{0x2EFFFFFF, 0x12FFFFFF});
+        return body;
+    }
+
+    Bitmap settingsBackdrop;
+
+    Bitmap captureBackdrop() {
+        try {
+            int w = root.getWidth(), h = root.getHeight();
+            if (w <= 0 || h <= 0) return null;
+            Bitmap raw = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            root.draw(new Canvas(raw));
+            return blurBitmap(raw, 25f);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    Bitmap blurBitmap(Bitmap src, float radius) {
+        try {
+            android.renderscript.RenderScript rs = android.renderscript.RenderScript.create(this);
+            android.renderscript.Allocation in =
+                    android.renderscript.Allocation.createFromBitmap(rs, src);
+            android.renderscript.Allocation out =
+                    android.renderscript.Allocation.createTyped(rs, in.getType());
+            android.renderscript.ScriptIntrinsicBlur blur =
+                    android.renderscript.ScriptIntrinsicBlur.create(rs,
+                            android.renderscript.Element.U8_4(rs));
+            blur.setRadius(Math.min(25f, Math.max(1f, radius)));
+            blur.setInput(in);
+            blur.forEach(out);
+            out.copyTo(src);
+            rs.destroy();
+            return src;
+        } catch (Throwable t) {
+            return src;
+        }
+    }
+
+    void shadowize(final View v, final float radiusDp, float elevDp) {
+        v.setOutlineProvider(new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline o) {
+                o.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(radiusDp));
+            }
+        });
+        v.setClipToOutline(false);
+        v.setElevation(dp(elevDp));
+    }
+
+    void pressFx(final View v) {
+        v.setOnTouchListener((view, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    view.animate().scaleX(0.97f).scaleY(0.97f).setDuration(90).start();
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(140).start();
+                    break;
+            }
+            return false;
+        });
+    }
+
+    static final int IC_CAL = 0, IC_WATCH = 1, IC_UPDATE = 2, IC_PALETTE = 3,
+            IC_STAR = 4, IC_HEART = 5, IC_CHAT = 6, IC_INFO = 7;
+
+    class MiniIcon extends View {
+        final int type;
+        final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF r = new RectF();
+
+        MiniIcon(int type) {
+            super(MainActivity.this);
+            this.type = type;
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(dp(1.6f));
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            p.setColor(pal.primary);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight();
+            float cx = w / 2f, cy = h / 2f;
+            float u = Math.min(w, h) * 0.32f;
+            switch (type) {
+                case IC_CAL:
+                    r.set(cx - u, cy - u * 0.85f, cx + u, cy + u);
+                    c.drawRoundRect(r, u * 0.28f, u * 0.28f, p);
+                    c.drawLine(cx - u, cy - u * 0.3f, cx + u, cy - u * 0.3f, p);
+                    c.drawLine(cx - u * 0.45f, cy - u * 1.15f, cx - u * 0.45f, cy - u * 0.7f, p);
+                    c.drawLine(cx + u * 0.45f, cy - u * 1.15f, cx + u * 0.45f, cy - u * 0.7f, p);
+                    p.setStyle(Paint.Style.FILL);
+                    c.drawCircle(cx, cy + u * 0.42f, u * 0.16f, p);
+                    p.setStyle(Paint.Style.STROKE);
+                    break;
+                case IC_WATCH:
+                    c.drawCircle(cx, cy, u * 0.72f, p);
+                    c.drawLine(cx, cy - u * 0.9f, cx, cy - u * 1.35f, p);
+                    c.drawLine(cx, cy + u * 0.9f, cx, cy + u * 1.35f, p);
+                    c.drawLine(cx, cy, cx + u * 0.45f, cy + u * 0.35f, p);
+                    break;
+                case IC_UPDATE:
+                    c.drawLine(cx, cy - u * 0.95f, cx, cy + u * 0.45f, p);
+                    c.drawLine(cx, cy + u * 0.45f, cx - u * 0.5f, cy - u * 0.05f, p);
+                    c.drawLine(cx, cy + u * 0.45f, cx + u * 0.5f, cy - u * 0.05f, p);
+                    c.drawLine(cx - u * 0.85f, cy + u * 1.1f, cx + u * 0.85f, cy + u * 1.1f, p);
+                    break;
+                case IC_PALETTE:
+                    c.drawCircle(cx, cy, u * 0.95f, p);
+                    p.setStyle(Paint.Style.FILL);
+                    c.drawCircle(cx - u * 0.38f, cy - u * 0.28f, u * 0.16f, p);
+                    c.drawCircle(cx + u * 0.3f, cy - u * 0.35f, u * 0.16f, p);
+                    c.drawCircle(cx + u * 0.1f, cy + u * 0.42f, u * 0.16f, p);
+                    p.setStyle(Paint.Style.STROKE);
+                    break;
+                case IC_STAR: {
+                    android.graphics.Path path = new android.graphics.Path();
+                    for (int i = 0; i < 10; i++) {
+                        double ang = -Math.PI / 2 + i * Math.PI / 5;
+                        float rad = (i % 2 == 0) ? u * 1.0f : u * 0.44f;
+                        float x = (float) (cx + Math.cos(ang) * rad);
+                        float y = (float) (cy + Math.sin(ang) * rad);
+                        if (i == 0) path.moveTo(x, y); else path.lineTo(x, y);
+                    }
+                    path.close();
+                    c.drawPath(path, p);
+                    break;
+                }
+                case IC_HEART: {
+                    android.graphics.Path path = new android.graphics.Path();
+                    path.moveTo(cx, cy + u * 0.85f);
+                    path.cubicTo(cx - u * 1.15f, cy + u * 0.05f, cx - u * 0.6f, cy - u * 1.0f, cx, cy - u * 0.45f);
+                    path.cubicTo(cx + u * 0.6f, cy - u * 1.0f, cx + u * 1.15f, cy + u * 0.05f, cx, cy + u * 0.85f);
+                    c.drawPath(path, p);
+                    break;
+                }
+                case IC_CHAT:
+                    r.set(cx - u, cy - u * 0.8f, cx + u, cy + u * 0.55f);
+                    c.drawRoundRect(r, u * 0.35f, u * 0.35f, p);
+                    c.drawLine(cx - u * 0.35f, cy + u * 0.55f, cx - u * 0.5f, cy + u * 1.0f, p);
+                    break;
+                default:
+                    c.drawCircle(cx, cy, u * 0.95f, p);
+                    p.setStyle(Paint.Style.FILL);
+                    c.drawCircle(cx, cy - u * 0.42f, u * 0.14f, p);
+                    p.setStyle(Paint.Style.STROKE);
+                    c.drawLine(cx, cy - u * 0.12f, cx, cy + u * 0.55f, p);
+                    break;
+            }
+        }
+    }
+
+    View rowItem(String label, int iconType, Runnable action) {
         LinearLayout r = row();
-        r.setBackground(round(CARD, 20));
-        r.setPadding(dp(15), 0, dp(14), 0);
+        r.setBackground(rowCardBg());
+        r.setPadding(dp(12), 0, dp(12), 0);
+
+        FrameLayout badge = new FrameLayout(this);
+        badge.setBackground(glassBadge());
+        badge.addView(new MiniIcon(iconType), new FrameLayout.LayoutParams(sdp(20), sdp(20),
+                Gravity.CENTER));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(sdp(34), sdp(34));
+        r.addView(badge, blp);
+
         TextView t = tv(label, 13, TEXT, true);
-        TextView chev = tv("\u203a", 18, MUTED, false);
-        t.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        r.addView(t);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
+        tlp.leftMargin = dp(11);
+        r.addView(t, tlp);
+
+        TextView chev = tv("\u203A", 16, 0x66FFFFFF, false);
         r.addView(chev);
+
         tap(r, action);
+        pressFx(r);
         return r;
+    }
+
+    View rowItem(String label, Runnable action) {
+        return rowItem(label, IC_INFO, action);
     }
 
     @Override
@@ -1481,12 +1799,43 @@ public class MainActivity extends Activity {
         super.attachBaseContext(base);
     }
 
+    View settingsPanel;
+
+    void exitSettings() {
+        final View host = settingsCache;
+        if (host == null || settingsPanel == null) {
+            buildMain();
+            return;
+        }
+        host.animate().alpha(0f).setDuration(160).start();
+        settingsPanel.animate().translationY(dp(26)).alpha(0f).setDuration(180)
+                .withEndAction(() -> {
+                    settingsCache = null;
+                    settingsPanel = null;
+                    buildMain();
+                }).start();
+    }
+
+    void enterSettingsAnim(final View host, final View panel) {
+        host.setAlpha(0f);
+        panel.setTranslationY(dp(22));
+        panel.setAlpha(0f);
+        host.animate().alpha(1f).setDuration(170).start();
+        panel.animate().translationY(0f).alpha(1f).setDuration(250)
+                .setInterpolator(new DecelerateInterpolator(1.7f)).start();
+    }
+
     void buildSettings() {
         nav = 1;
+        if (settingsBackdrop == null || nav != 1) {
+            Bitmap bd = captureBackdrop();
+            if (bd != null) settingsBackdrop = bd;
+        }
         if (settingsCache != null) {
             root.removeAllViews();
             root.addView(settingsCache, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (settingsPanel != null) enterSettingsAnim(settingsCache, settingsPanel);
             return;
         }
         if (settingsSv != null) {
@@ -1498,24 +1847,38 @@ public class MainActivity extends Activity {
             settingsSl = null;
         }
         root.removeAllViews();
+        View glow = new View(this);
+        android.graphics.RadialGradient grad = new android.graphics.RadialGradient(
+                getResources().getDisplayMetrics().widthPixels / 2f,
+                dp(90),
+                getResources().getDisplayMetrics().widthPixels * 0.75f,
+                new int[]{(pal.primary & 0x00FFFFFF) | 0x1C000000, 0x00000000},
+                new float[]{0f, 1f}, Shader.TileMode.CLAMP);
+        glow.setBackground(new android.graphics.drawable.ShapeDrawable(
+                new android.graphics.drawable.shapes.RectShape()) {{
+            getPaint().setShader(grad);
+        }});
+        root.addView(glow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         LinearLayout col = column();
         col.setPadding(sidePad(), topPad(8), sidePad(), 0);
-        col.addView(head("设置", "完成", this::buildMain));
+        col.addView(head("设置", "完成", this::exitSettings));
         View listView;
         final ScrollBar[] sbHolder = {null};
         if (roundScreen) {
             ScalingList sl = new ScalingList();
-            sl.addView(rowItem("修改生日日期", this::buildPicker), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
-            sl.addView(rowItem("设备与交互", this::buildDevice), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
-            sl.addView(rowItem("检查更新", this::buildUpdate), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
-            sl.addView(rowItem("主题色", this::buildThemes), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
-            sl.addView(rowItem("成就", this::buildAchievements), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
-            sl.addView(rowItem("赞赏", () -> {
+            sl.addView(rowItem("修改生日日期", IC_CAL, this::buildPicker), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+            sl.addView(rowItem("设备与交互", IC_WATCH, this::buildDevice), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+            sl.addView(rowItem("检查更新", IC_UPDATE, this::buildUpdate), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+            sl.addView(rowItem("主题色", IC_PALETTE, this::buildThemes), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+            sl.addView(rowItem("成就", IC_STAR, this::buildAchievements), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+            sl.addView(rowItem("赞赏", IC_HEART, () -> {
                 unlockAch("donate");
                 buildDonate();
-            }), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
-            sl.addView(rowItem("反馈", this::buildFeedback), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
-            sl.addView(rowItem("关于", this::buildAbout), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(53)));
+            }), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+            sl.addView(rowItem("反馈", IC_CHAT, this::buildFeedback), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
+            sl.addView(rowItem("关于", IC_INFO, this::buildAbout), new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(58)));
             listView = sl;
             settingsSl = sl;
             final ScrollBar sb = new ScrollBar(sl);
@@ -1527,17 +1890,17 @@ public class MainActivity extends Activity {
             sc.setVerticalScrollBarEnabled(false);
             sc.setOverScrollMode(View.OVER_SCROLL_NEVER);
             LinearLayout list = column();
-            list.addView(rowItem("修改生日日期", this::buildPicker), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-            list.addView(rowItem("设备与交互", this::buildDevice), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-            list.addView(rowItem("检查更新", this::buildUpdate), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-            list.addView(rowItem("主题色", this::buildThemes), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-            list.addView(rowItem("成就", this::buildAchievements), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-            list.addView(rowItem("赞赏", () -> {
+            list.addView(rowItem("修改生日日期", IC_CAL, this::buildPicker), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
+            list.addView(rowItem("设备与交互", IC_WATCH, this::buildDevice), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
+            list.addView(rowItem("检查更新", IC_UPDATE, this::buildUpdate), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
+            list.addView(rowItem("主题色", IC_PALETTE, this::buildThemes), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
+            list.addView(rowItem("成就", IC_STAR, this::buildAchievements), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
+            list.addView(rowItem("赞赏", IC_HEART, () -> {
                 unlockAch("donate");
                 buildDonate();
-            }), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-            list.addView(rowItem("反馈", this::buildFeedback), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-            list.addView(rowItem("关于", this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+            }), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
+            list.addView(rowItem("反馈", IC_CHAT, this::buildFeedback), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
+            list.addView(rowItem("关于", IC_INFO, this::buildAbout), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
             sc.addView(list);
             listView = sc;
             settingsSv = sc;
@@ -1546,14 +1909,92 @@ public class MainActivity extends Activity {
             sc.getViewTreeObserver().addOnScrollChangedListener(sb2::bump);
         }
         col.addView(listView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        FrameLayout page = new FrameLayout(this);
-        page.addView(col, new FrameLayout.LayoutParams(
+
+        FrameLayout host = new FrameLayout(this);
+        if (settingsBackdrop != null) {
+            ImageView bg = new ImageView(this);
+            bg.setImageBitmap(settingsBackdrop);
+            bg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            host.addView(bg, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        View scrim = new View(this);
+        scrim.setBackgroundColor(0x8C000000);
+        host.addView(scrim, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        if (sbHolder[0] != null) page.addView(sbHolder[0], new FrameLayout.LayoutParams(
+
+        GradientDrawable panelBody = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x2BFFFFFF, 0x1AFFFFFF});
+        panelBody.setCornerRadius(0f);
+        GradientDrawable panelEdge = new GradientDrawable();
+        panelEdge.setShape(GradientDrawable.RECTANGLE);
+        panelEdge.setColor(0x00000000);
+        panelEdge.setCornerRadius(0f);
+
+        final FrameLayout panel = new FrameLayout(this);
+        panel.setBackground(panelBody);
+
+        // 只裁底部两个圆角，防止列表溢出玻璃面板
+        final float cornerPx = dp(30);
+        ViewOutlineProvider bottomRounded = new ViewOutlineProvider() {
+            @Override
+            public void getOutline(View v, android.graphics.Outline o) {
+                if (v.getWidth() <= 0 || v.getHeight() <= 0) return;
+                android.graphics.Path path = new android.graphics.Path();
+                path.addRoundRect(new RectF(0, 0, v.getWidth(), v.getHeight()),
+                        new float[]{0, 0, 0, 0,
+                                cornerPx, cornerPx, cornerPx, cornerPx},
+                        android.graphics.Path.Direction.CW);
+                if (path.isConvex()) o.setConvexPath(path);
+            }
+        };
+
+        final FrameLayout content = new FrameLayout(this);
+        content.setClipChildren(true);
+        content.setClipToOutline(true);
+        content.setOutlineProvider(bottomRounded);
+        content.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        content.addView(col, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        root.addView(page, new FrameLayout.LayoutParams(
+        if (sbHolder[0] != null) content.addView(sbHolder[0], new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        settingsCache = page;
+        panel.setClipChildren(true);
+        panel.setClipToOutline(true);
+        panel.setOutlineProvider(bottomRounded);
+        panel.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        plp.bottomMargin = 0;
+        host.addView(panel, plp);
+
+        root.addView(host, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        settingsCache = host;
+        settingsPanel = panel;
+
+        enterSettingsAnim(host, panel);
+
+        // 行错开淡入
+        final ViewGroup rows = (listView instanceof ScrollView)
+                ? (ViewGroup) ((ScrollView) listView).getChildAt(0)
+                : (ViewGroup) listView;
+        if (rows != null && !(listView instanceof ScalingList)) {
+            for (int i = 0; i < rows.getChildCount(); i++) {
+                final View c = rows.getChildAt(i);
+                c.setAlpha(0f);
+                c.setTranslationY(dp(16));
+                c.setScaleX(0.96f);
+                c.setScaleY(0.96f);
+                c.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                        .setStartDelay(60L + i * 45L)
+                        .setDuration(260)
+                        .setInterpolator(new DecelerateInterpolator(1.8f))
+                        .start();
+            }
+        }
 
         if (settingsScrollY > 0) {
             final int restore = settingsScrollY;
@@ -1578,12 +2019,13 @@ public class MainActivity extends Activity {
         sc.setVerticalScrollBarEnabled(false);
         sc.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout list = column();
-        list.addView(rowItem("切换屏幕形状", this::buildShape), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
-        list.addView(scaleRow(), lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(53), 6));
+        list.addView(rowItem("切换屏幕形状", this::buildShape), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
+        list.addView(scaleRow(), lp(ViewGroup.LayoutParams.MATCH_PARENT, sdp(58), sdp(6)));
         sc.addView(list);
         col.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     View scaleRow() {
         LinearLayout r = row();
@@ -1653,7 +2095,8 @@ public class MainActivity extends Activity {
         View bottomSpace = new View(this);
         col.addView(bottomSpace, new LinearLayout.LayoutParams(1, 0, 1f));
         root.addView(col);
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     void buildAchievements() {
         nav = 15;
@@ -1712,7 +2155,8 @@ public class MainActivity extends Activity {
 
         sv.addView(col);
         root.addView(sv);
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     void buildLicenses() {
         nav = 14;
@@ -1761,7 +2205,8 @@ public class MainActivity extends Activity {
         sv.addView(body);
         col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     void buildCalendar() {
         nav = 9;
@@ -1817,7 +2262,8 @@ public class MainActivity extends Activity {
         col.addView(weekRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(16), 2));
         col.addView(grid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     interface DayPick {
         void onPick(int year, int month, int day);
@@ -1990,7 +2436,8 @@ public class MainActivity extends Activity {
                 }
             });
         }).start();
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     void buildCountdownAdd() {
         nav = 11;
@@ -2065,7 +2512,8 @@ public class MainActivity extends Activity {
         sv.addView(body);
         col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     void buildDiaryEdit(final LocalDate day) {
         nav = 12;
@@ -2118,7 +2566,8 @@ public class MainActivity extends Activity {
         }
         col.addView(rowBtns, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     static final String SB_URL = "https://yrdtlpipkovetiugjjjz.supabase.co";
     static final String SB_KEY = "sb_publishable_O6vQ7ucbpxZKBYd4hBknpA_FQE5Vyjl";
@@ -2332,6 +2781,8 @@ public class MainActivity extends Activity {
             root.addView(col);
             final ScrollBar sb = new ScrollBar(slv);
             slv.indicator = sb;
+            root.addView(sb, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         } else {
             ScrollView sv = new ScrollView(this);
             sv.setVerticalScrollBarEnabled(false);
@@ -2343,7 +2794,8 @@ public class MainActivity extends Activity {
             root.addView(col);
             addIndicator(sv);
         }
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     void showSoloDates(final String txt, final String name, final EditText et, final EditText nameEt) {
         final FrameLayout host = new FrameLayout(this);
@@ -2496,7 +2948,8 @@ public class MainActivity extends Activity {
         col.addView(qr, lp(dp(96), dp(96), 10));
         col.addView(l3, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
         root.addView(col);
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
 
     // ---------- 反馈 ----------
@@ -2633,7 +3086,8 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(sv);
         addIndicator(sv);
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     void buildUpdate() {
         nav = 8;
@@ -2674,7 +3128,8 @@ public class MainActivity extends Activity {
         root.addView(col);
 
         checkUpdate(status, btn, prog, logTitle, logBody, logScroll);
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     static final String[] ACH_IDS = {"longevity", "developer", "persist", "diary", "donate", "update", "letter", "itback", "dig", "roundy", "sedulous", "birthday", "egg"};
     static final String[] ACH_NAMES = {"寿比南山", "试图打开开发者", "坚持不懈", "今天结束了", "富二代", "发现新功能", "第一封信", "它回来了", "考古", "圆圆的", "Sedulous", "生日快乐", "彩蛋"};
@@ -3076,7 +3531,8 @@ public class MainActivity extends Activity {
         sv.addView(col);
         root.addView(sv);
         addIndicator(sv);
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     void buildAbout() {
         nav = 3;
@@ -3132,7 +3588,8 @@ public class MainActivity extends Activity {
 
         sv.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(sv);
-    }
+            if (nav != 0 && nav != 1) glassifyIfDeepPage();
+}
 
     @Override
     public void onBackPressed() {
