@@ -172,6 +172,8 @@ public class MainActivity extends Activity {
         }
 
         root = new FrameLayout(this);
+        root.setFocusable(true);
+        root.setFocusableInTouchMode(true);
         root.setBackgroundColor(BG);
         root.setHapticFeedbackEnabled(false);
         root.setSoundEffectsEnabled(false);
@@ -1347,6 +1349,57 @@ public class MainActivity extends Activity {
         }
     }
 
+    View lastScroller;
+
+    void rotaryScroll(float dy) {
+        View target = lastScroller;
+        if (target != null && target.getVisibility() == View.VISIBLE) {
+            doScroll(target, dy);
+            return;
+        }
+        target = findScrollable(root);
+        if (target != null) {
+            lastScroller = target;
+            doScroll(target, dy);
+        }
+    }
+
+    void doScroll(View target, float dy) {
+        if (target instanceof ScrollView) {
+            ((ScrollView) target).smoothScrollBy(0, (int) dy);
+        } else if (target instanceof ScalingList) {
+            ScalingList s = (ScalingList) target;
+            s.offset = Math.max(0f, Math.min(s.maxOffset(), s.offset + dy));
+            s.applyTransform();
+        }
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent ev) {
+        if (ev.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            float v = ev.getAxisValue(MotionEvent.AXIS_SCROLL);
+            if (v == 0f) v = ev.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            if (v != 0f) {
+                rotaryScroll(-v * dp(56));
+                return true;
+            }
+        }
+        return super.onGenericMotionEvent(ev);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+        if (ev.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            float v = ev.getAxisValue(MotionEvent.AXIS_SCROLL);
+            if (v == 0f) v = ev.getAxisValue(MotionEvent.AXIS_VSCROLL);
+            if (v != 0f) {
+                rotaryScroll(-v * dp(56));
+                return true;
+            }
+        }
+        return super.dispatchGenericMotionEvent(ev);
+    }
+
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (ev.getActionMasked() == MotionEvent.ACTION_SCROLL) {
@@ -1394,6 +1447,7 @@ public class MainActivity extends Activity {
     }
 
     void addIndicator(final ScrollView sc) {
+        lastScroller = sc;
         final ScrollBar sb = new ScrollBar(sc);
         root.addView(sb, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -4105,6 +4159,20 @@ public class MainActivity extends Activity {
                 applyTransform();
             });
             anim.start();
+        }
+
+        @Override
+        public boolean onGenericMotionEvent(MotionEvent ev) {
+            if (ev.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+                float v = ev.getAxisValue(MotionEvent.AXIS_SCROLL);
+                if (v == 0f) v = ev.getAxisValue(MotionEvent.AXIS_VSCROLL);
+                if (v != 0f) {
+                    offset = Math.max(0f, Math.min(maxOffset(), offset - v * dp(56)));
+                    applyTransform();
+                    return true;
+                }
+            }
+            return super.onGenericMotionEvent(ev);
         }
 
         @Override
