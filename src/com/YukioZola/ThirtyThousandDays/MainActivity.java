@@ -1,6 +1,8 @@
 package com.YukioZola.ThirtyThousandDays;
 
 import android.animation.ValueAnimator;
+import android.animation.ObjectAnimator;
+import android.animation.AnimatorSet;
 import android.view.animation.AccelerateInterpolator;
 import android.app.Activity;
 import android.util.Log;
@@ -103,6 +105,30 @@ public class MainActivity extends Activity {
 
     float density;
     FrameLayout root;
+
+    class PageRoot extends FrameLayout {
+        View stashed;
+        PageRoot(Context c) { super(c); }
+
+        @Override
+        public void removeAllViews() {
+            if (getChildCount() > 0) stashed = getChildAt(0);
+            super.removeAllViews();
+        }
+
+        @Override
+        public boolean dispatchGenericMotionEvent(MotionEvent ev) {
+            if (ev.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+                float v = ev.getAxisValue(MotionEvent.AXIS_SCROLL);
+                if (v == 0f) v = ev.getAxisValue(MotionEvent.AXIS_VSCROLL);
+                if (v != 0f) {
+                    rotaryScroll(-v * dp(56));
+                    return true;
+                }
+            }
+            return super.dispatchGenericMotionEvent(ev);
+        }
+    }
     SharedPreferences prefs;
     Palette pal;
     int palIdx;
@@ -171,7 +197,7 @@ public class MainActivity extends Activity {
             unlockAch("update");
         }
 
-        root = new FrameLayout(this);
+        root = new PageRoot(this);
         root.setFocusable(true);
         root.setFocusableInTouchMode(true);
         root.setBackgroundColor(BG);
@@ -229,6 +255,9 @@ public class MainActivity extends Activity {
         if (birth == null) buildPicker();
         else buildMain();
         if (nav != 0 && nav != 1) glassifyIfDeepPage();
+        if (savedInstanceState == null) playSplash();
+        // 启动时检查有没有到期的漂流瓶（会发系统通知）
+        checkBottomsBack();
     }
 
     @Override
@@ -404,7 +433,20 @@ public class MainActivity extends Activity {
 
         final boolean reentry = glassBackdropNav == n;
         if (!reentry) {
-            glassBackdrop = lastPageRaw == null ? null : blurBitmap(lastPageRaw, 24f);
+            Bitmap shot = null;
+            if (root instanceof PageRoot && ((PageRoot) root).stashed != null) {
+                View prev = ((PageRoot) root).stashed;
+                int pw = prev.getWidth() > 0 ? prev.getWidth() : getResources().getDisplayMetrics().widthPixels;
+                int ph = prev.getHeight() > 0 ? prev.getHeight() : getResources().getDisplayMetrics().heightPixels;
+                try {
+                    Bitmap b = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888);
+                    prev.draw(new Canvas(b));
+                    shot = b;
+                } catch (Throwable ignored) {
+                }
+            }
+            if (shot == null) shot = lastPageRaw;
+            glassBackdrop = shot == null ? null : blurBitmap(shot, 24f);
             glassBackdropNav = n;
         }
 
@@ -600,6 +642,7 @@ public class MainActivity extends Activity {
         pomoRunning = false;
         pomoHandler.removeCallbacksAndMessages(null);
         refreshPomoViews();
+        showPomoNotification();
     }
 
     void pomoStop() {
@@ -609,6 +652,7 @@ public class MainActivity extends Activity {
         pomoRemainMs = 0L;
         pomoHandler.removeCallbacksAndMessages(null);
         refreshPomoViews();
+        hidePomoNotification();
     }
 
     void pomoFinish() {
@@ -631,6 +675,71 @@ public class MainActivity extends Activity {
         pomoTick();
     }
 
+
+    // ---------- 番茄钟通知 ----------
+    static final String POMO_CHANNEL = "pomodoro";
+
+    void ensurePomoChannel() {
+        if (android.os.Build.VERSION.SDK_INT < 26) return;
+        android.app.NotificationManager nm =
+                (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm == null) return;
+        if (nm.getNotificationChannel(POMO_CHANNEL) == null) {
+            android.app.NotificationChannel ch = new android.app.NotificationChannel(
+                    POMO_CHANNEL, "番茄钟", android.app.NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription("计时进行中的剩余时间");
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+        }
+    }
+
+    void showPomoNotification() {
+        try {
+            ensurePomoChannel();
+            android.app.NotificationManager nm =
+                    (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            String title = pomoPhaseName();
+            String text = mmss(pomoRemainingMs()) + " · " + roundLabelText();
+
+            android.app.Notification.Builder b = (android.os.Build.VERSION.SDK_INT >= 26)
+                    ? new android.app.Notification.Builder(this, POMO_CHANNEL)
+                    : new android.app.Notification.Builder(this);
+            b.setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setOngoing(pomoRunning)
+                    .setOnlyAlertOnce(true)
+                    .setShowWhen(false);
+
+            android.content.Intent it = new android.content.Intent(this, MainActivity.class);
+            it.setFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                    this, 0, it, android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+            b.setContentIntent(pi);
+
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                b.setProgress((int) (pomoDurationMs() / 1000), (int) (pomoRemainingMs() / 1000), false);
+            }
+            nm.notify(1001, b.build());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    void hidePomoNotification() {
+        try {
+            android.app.NotificationManager nm =
+                    (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(1001);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    String roundLabelText() {
+        return "第 " + pomoRound + " / " + roundsTotal() + " 轮";
+    }
+
     void pomoTick() {
         pomoHandler.removeCallbacksAndMessages(null);
         if (!pomoRunning) {
@@ -643,6 +752,7 @@ public class MainActivity extends Activity {
             return;
         }
         refreshPomoViews();
+        showPomoNotification();
         pomoHandler.postDelayed(this::pomoTick, 250);
     }
 
@@ -1008,6 +1118,74 @@ public class MainActivity extends Activity {
         }
     }
 
+    // ---------- 启动动画 ----------
+    void playSplash() {
+        try {
+            final int hPx = getResources().getDisplayMetrics().heightPixels;
+            int size = Math.round(Math.min(getResources().getDisplayMetrics().widthPixels, hPx) * 0.44f);
+
+            final ImageView icon = new ImageView(this);
+            icon.setImageResource(R.drawable.splash_icon);
+
+            TextView brand = tv("3万天", 11, pal.primary, true);
+            brand.setLetterSpacing(0.16f);
+            brand.setGravity(Gravity.CENTER);
+
+            // 图标严格居中：容器就是图标大小，文字浮在图标下方
+            FrameLayout stack = new FrameLayout(this);
+            stack.setLayoutParams(new FrameLayout.LayoutParams(size, size));
+            stack.addView(icon, new FrameLayout.LayoutParams(size, size));
+            brand.setTranslationY(size + dp(8));
+            FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, -2);
+            blp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+            stack.addView(brand, blp);
+
+            final FrameLayout splash = new FrameLayout(this);
+            splash.setBackgroundColor(BG);
+            FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.gravity = Gravity.CENTER;
+            splash.addView(stack, slp);
+            root.addView(splash, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+            stack.setAlpha(0f);
+            // 以图标中心为缩放原点，避免放大时整体偏上
+            final int iconCenterY = size / 2;
+            stack.setPivotX(size / 2f);
+            stack.setPivotY(size / 2f);
+
+            ObjectAnimator fadeIn = ObjectAnimator.ofFloat(stack, "alpha", 0f, 1f);
+            fadeIn.setDuration(260);
+
+            ObjectAnimator growX = ObjectAnimator.ofFloat(stack, "scaleX", 1f, 3.2f);
+            ObjectAnimator growY = ObjectAnimator.ofFloat(stack, "scaleY", 1f, 3.2f);
+            ObjectAnimator fadeOut = ObjectAnimator.ofFloat(stack, "alpha", 1f, 0f);
+            ObjectAnimator fadeBg = ObjectAnimator.ofFloat(splash, "alpha", 1f, 0f);
+
+            AnimatorSet grow = new AnimatorSet();
+            grow.playTogether(growX, growY, fadeOut, fadeBg);
+            grow.setDuration(980);
+            grow.setInterpolator(new DecelerateInterpolator(1.25f));
+            grow.setStartDelay(560);
+
+            AnimatorSet set = new AnimatorSet();
+            set.playTogether(fadeIn, grow);
+            set.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override
+                public void onAnimationEnd(android.animation.Animator a) {
+                    try {
+                        root.removeView(splash);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            set.start();
+        } catch (Throwable ignored) {
+        }
+    }
+
     void buildMain() {
         nav = 0;
         settingsBackdrop = null;
@@ -1297,6 +1475,15 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         btLp.leftMargin = dp(10);
         bottleCard.addView(bottleTexts, btLp);
+        View bottleDot = new View(this);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(0xFFFF4D4F);
+        bottleDot.setBackground(dotBg);
+        bottleDot.setVisibility(prefs.getBoolean("bottleUnread", false) ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+        dotLp.rightMargin = dp(6);
+        bottleCard.addView(bottleDot, dotLp);
         bottleCard.addView(tv("\u203A", 16, MUTED, true));
         tap(bottleCard, this::buildBottle);
         add(body, bottleCard, -1, 8);
@@ -1315,6 +1502,16 @@ public class MainActivity extends Activity {
         tap(pomoCard, this::buildPomodoro);
         add(body, pomoCard, -1, 8);
 
+        LinearLayout schedCard = row();
+        schedCard.setBackground(rowCardBg());
+        schedCard.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout schedTexts = column();
+        schedTexts.addView(tv("日程", 12, TEXT, true));
+        schedCard.addView(schedTexts,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        schedCard.addView(tv(scheduleLabel(), 10, MUTED, false));
+        tap(schedCard, this::buildSchedule);
+        add(body, schedCard, -1, 8);
 
         add(body, cdCard, -1, 8);
 
@@ -1353,7 +1550,11 @@ public class MainActivity extends Activity {
 
     void rotaryScroll(float dy) {
         View target = lastScroller;
-        if (target != null && target.getVisibility() == View.VISIBLE) {
+        if (target != null && (!target.isAttachedToWindow() || target.getVisibility() != View.VISIBLE)) {
+            target = null;
+            lastScroller = null;
+        }
+        if (target != null) {
             doScroll(target, dy);
             return;
         }
@@ -1499,6 +1700,7 @@ public class MainActivity extends Activity {
         bottomSafe(col);
         sv.addView(col);
         root.addView(sv);
+        addIndicator(sv);
             if (nav != 0 && nav != 1) glassifyIfDeepPage();
 }
 
@@ -1626,6 +1828,7 @@ public class MainActivity extends Activity {
 
         sv.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(sv);
+        addIndicator(sv);
 
             if (nav != 0 && nav != 1) glassifyIfDeepPage();
 }
@@ -1885,12 +2088,8 @@ public class MainActivity extends Activity {
         r.setBackground(rowCardBg());
         r.setPadding(dp(12), 0, dp(12), 0);
 
-        FrameLayout badge = new FrameLayout(this);
-        badge.setBackground(glassBadge());
-        badge.addView(new MiniIcon(iconType), new FrameLayout.LayoutParams(sdp(20), sdp(20),
-                Gravity.CENTER));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(sdp(34), sdp(34));
-        r.addView(badge, blp);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(sdp(22), sdp(22));
+        r.addView(new MiniIcon(iconType), blp);
 
         TextView t = tv(label, 13, TEXT, true);
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, -2, 1f);
@@ -2152,6 +2351,7 @@ public class MainActivity extends Activity {
         sc.addView(list);
         col.addView(sc, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        addIndicator(sc);
             if (nav != 0 && nav != 1) glassifyIfDeepPage();
 }
 
@@ -2362,10 +2562,7 @@ public class MainActivity extends Activity {
         LinearLayout fontRow = row();
         fontRow.setBackground(rowCardBg());
         fontRow.setPadding(dp(12), 0, dp(12), 0);
-        FrameLayout badge = new FrameLayout(this);
-        badge.setBackground(glassBadge());
-        badge.addView(new MiniIcon(IC_FONT), new FrameLayout.LayoutParams(sdp(18), sdp(18), Gravity.CENTER));
-        fontRow.addView(badge, new LinearLayout.LayoutParams(sdp(30), sdp(30)));
+        fontRow.addView(new MiniIcon(IC_FONT), new LinearLayout.LayoutParams(sdp(20), sdp(20)));
         LinearLayout ftexts = column();
         ftexts.addView(tv("自定义字体", 12.5f, TEXT, true));
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, -2, 1f);
@@ -2439,6 +2636,7 @@ public class MainActivity extends Activity {
 
         sv.addView(col);
         root.addView(sv);
+        addIndicator(sv);
             if (nav != 0 && nav != 1) glassifyIfDeepPage();
 }
 
@@ -2491,6 +2689,7 @@ public class MainActivity extends Activity {
         sv.addView(body);
         col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        addIndicator(sv);
             if (nav != 0 && nav != 1) glassifyIfDeepPage();
 }
 
@@ -2588,7 +2787,8 @@ public class MainActivity extends Activity {
             float rh = Math.min(cw, getHeight() / 6f);
             float top = (getHeight() - rh * 6) / 2f;
             LocalDate today = LocalDate.now();
-            p.setTextSize(sp(10));
+            float ts = Math.min(sp(10), rh * 0.62f);
+            p.setTextSize(ts);
             for (int d = 1; d <= days; d++) {
                 int idx = shift + d - 1;
                 int r = idx / 7;
@@ -2602,7 +2802,7 @@ public class MainActivity extends Activity {
                     c.drawCircle(cx, cy, rh * 0.40f, p);
                 }
                 p.setColor(isToday ? ON_PRIMARY : (ci == 0 || ci == 6 ? 0xFF8C909C : TEXT));
-                c.drawText(String.valueOf(d), cx, cy + sp(3.6f), p);
+                c.drawText(String.valueOf(d), cx, cy + ts * 0.36f, p);
                 if (marked.contains(d)) {
                     float dotY = cy - rh * 0.29f;
                     float dotR = Math.max(dp(1.2f), rh * 0.07f);
@@ -2675,6 +2875,7 @@ public class MainActivity extends Activity {
         sv.addView(box);
         col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        addIndicator(sv);
 
         final String md = String.format("%02d-%02d", month, day);
         new Thread(() -> {
@@ -2727,79 +2928,117 @@ public class MainActivity extends Activity {
 
     void buildCountdownAdd() {
         nav = 11;
+        final LocalDate today = LocalDate.now();
+        final LocalDate[] sel = {today.plusDays(1)};
+        final int[] ym = {sel[0].getYear(), sel[0].getMonthValue()};
+
         root.removeAllViews();
         LinearLayout col = column();
         col.setPadding(sidePad(), topPad(8), sidePad(), 0);
         col.addView(head("新倒数日", "返回", this::buildMain));
 
-        ScrollView sv = new ScrollView(this);
-        sv.setVerticalScrollBarEnabled(false);
-        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        LinearLayout body = column();
-
         final EditText et = new EditText(this);
         et.setHint("名称（可不填）");
         et.setSingleLine(true);
-        et.setTextSize(11);
+        et.setTextSize(10 * typeScale());
+        et.setTypeface(uiTypeface(false));
         et.setTextColor(TEXT);
         et.setHintTextColor(MUTED);
         et.setBackground(round(CARD, 14));
         et.setPadding(dp(12), dp(5), dp(12), dp(5));
-        body.addView(et, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        col.addView(et, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(34), 8));
 
-        final int[] d = {LocalDate.now().getYear(), LocalDate.now().getMonthValue(), LocalDate.now().getDayOfMonth()};
-        final TextView tvY = tv(d[0] + " 年", 16, TEXT, true);
-        final TextView tvM = tv(d[1] + " 月", 16, TEXT, true);
-        final TextView tvD = tv(d[2] + " 日", 16, TEXT, true);
+        LinearLayout monthRow = row();
+        TextView prev = tv("\u2039", 16, pal.primary, true);
+        prev.setPadding(dp(10), 0, dp(10), 0);
+        TextView next = tv("\u203a", 16, pal.primary, true);
+        next.setPadding(dp(10), 0, dp(10), 0);
+        final TextView label = tv(ym[0] + " 年 " + ym[1] + " 月", 11, TEXT, true);
+        label.setGravity(Gravity.CENTER);
+        label.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+        monthRow.addView(prev);
+        monthRow.addView(label);
+        monthRow.addView(next);
 
-        body.addView(pickerRow("年", tvY,
-                () -> { d[0] = Math.max(2000, d[0] - 1); tvY.setText(d[0] + " 年"); },
-                () -> { d[0] = Math.min(2100, d[0] + 1); tvY.setText(d[0] + " 年"); }),
-                lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(42), 6));
-        body.addView(pickerRow("月", tvM,
-                () -> { d[1] = d[1] == 1 ? 12 : d[1] - 1; tvM.setText(d[1] + " 月"); },
-                () -> { d[1] = d[1] == 12 ? 1 : d[1] + 1; tvM.setText(d[1] + " 月"); }),
-                lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(42), 6));
-        body.addView(pickerRow("日", tvD,
-                () -> {
-                    int maxD = LocalDate.of(d[0], d[1], 1).lengthOfMonth();
-                    d[2] = d[2] <= 1 ? maxD : d[2] - 1;
-                    tvD.setText(d[2] + " 日");
-                },
-                () -> {
-                    int maxD = LocalDate.of(d[0], d[1], 1).lengthOfMonth();
-                    d[2] = d[2] >= maxD ? 1 : d[2] + 1;
-                    tvD.setText(d[2] + " 日");
-                }),
-                lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(42), 6));
+        LinearLayout weekRow = row();
+        for (String w : new String[]{"日", "一", "二", "三", "四", "五", "六"}) {
+            TextView t = tv(w, 7.5f, MUTED, false);
+            t.setGravity(Gravity.CENTER);
+            t.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+            weekRow.addView(t);
+        }
 
-        TextView save = tv("添加", 13, ON_PRIMARY, true);
+        final TextView picked = tv(formatSelected(sel[0]), 9, pal.primary, true);
+        picked.setGravity(Gravity.CENTER);
+
+        final CalendarGrid[] gridRef = new CalendarGrid[1];
+        CalendarGrid grid = new CalendarGrid((y, m, d) -> {
+            sel[0] = LocalDate.of(y, m, d);
+            picked.setText(formatSelected(sel[0]));
+            java.util.Set<Integer> one = new java.util.HashSet<>();
+            one.add(d);
+            if (gridRef[0] != null) gridRef[0].setMarked(one);
+        });
+        gridRef[0] = grid;
+        grid.setMonth(ym[0], ym[1]);
+        java.util.Set<Integer> init = new java.util.HashSet<>();
+        init.add(sel[0].getDayOfMonth());
+        grid.setMarked(init);
+
+        tap(prev, () -> {
+            ym[1]--;
+            if (ym[1] == 0) { ym[1] = 12; ym[0]--; }
+            label.setText(ym[0] + " 年 " + ym[1] + " 月");
+            grid.setMonth(ym[0], ym[1]);
+        });
+        tap(next, () -> {
+            ym[1]++;
+            if (ym[1] == 13) { ym[1] = 1; ym[0]++; }
+            label.setText(ym[0] + " 年 " + ym[1] + " 月");
+            grid.setMonth(ym[0], ym[1]);
+        });
+
+        TextView save = tv("添加", 11, ON_PRIMARY, true);
         save.setGravity(Gravity.CENTER);
         save.setBackground(round(pal.primary, 100));
         tap(save, () -> {
-            int day = Math.min(d[2], LocalDate.of(d[0], d[1], 1).lengthOfMonth());
             String name = et.getText().toString().trim();
             if (name.isEmpty()) name = "倒数日";
             JSONArray a = countdowns();
             try {
                 JSONObject o = new JSONObject();
                 o.put("name", name);
-                o.put("date", LocalDate.of(d[0], d[1], day).toString());
+                o.put("date", sel[0].toString());
                 a.put(o);
                 saveCountdowns(a);
+                if (a.length() == 1) unlockAch("countdown");
             } catch (Exception ignored) {
             }
-            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (imm != null) imm.hideSoftInputFromWindow(et.getWindowToken(), 0);
+            hideKeyboard();
             buildMain();
         });
-        body.addView(save, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(40), 12));
 
-        sv.addView(body);
-        col.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            if (nav != 0 && nav != 1) glassifyIfDeepPage();
-}
+        col.addView(monthRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(26), 8));
+        col.addView(weekRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(14), 2));
+        col.addView(grid, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(150), 4));
+        col.addView(picked, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 4));
+        col.addView(save, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(34), 8));
+        bottomSafe(col);
+
+        ScrollView pageScroll = new ScrollView(this);
+        pageScroll.setVerticalScrollBarEnabled(false);
+        pageScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        pageScroll.addView(col, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(pageScroll);
+        addIndicator(pageScroll);
+        if (nav != 0 && nav != 1) glassifyIfDeepPage();
+    }
+
+    String formatSelected(LocalDate d) {
+        return "已选 " + d.getYear() + "-" + String.format("%02d", d.getMonthValue())
+                + "-" + String.format("%02d", d.getDayOfMonth());
+    }
 
     void buildDiaryEdit(final LocalDate day) {
         nav = 12;
@@ -2951,8 +3190,241 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    // ---------- 日程 ----------
+    JSONArray scheduleItems() {
+        try {
+            return new JSONArray(prefs.getString("schedule", "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    void saveSchedule(JSONArray a) {
+        prefs.edit().putString("schedule", a.toString()).apply();
+    }
+
+    String scheduleLabel() {
+        JSONArray a = scheduleItems();
+        String today = LocalDate.now().toString();
+        int n = 0;
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o != null && today.equals(o.optString("date"))) n++;
+        }
+        return n == 0 ? "今天无安排" : "今天 " + n + " 项";
+    }
+
+    void buildSchedule() {
+        nav = 24;
+        root.removeAllViews();
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
+        col.addView(head("日程", "返回", this::buildMain));
+
+        String today = LocalDate.now().toString();
+        JSONArray a = scheduleItems();
+        java.util.List<JSONObject> todays = new java.util.ArrayList<>();
+        java.util.List<JSONObject> others = new java.util.ArrayList<>();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject o = a.optJSONObject(i);
+            if (o == null) continue;
+            if (today.equals(o.optString("date"))) todays.add(o);
+            else others.add(o);
+        }
+        java.util.Collections.sort(todays, (x, y) ->
+                x.optString("time").compareTo(y.optString("time")));
+
+        col.addView(tv("今天", 9, pal.primary, true), lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 8));
+        if (todays.isEmpty()) {
+            col.addView(tv("还没有安排", 9.5f, MUTED, false), lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 4));
+        } else {
+            for (JSONObject o : todays) add(col, scheduleRow(o), sdp(46), 5);
+        }
+
+        if (!others.isEmpty()) {
+            col.addView(tv("以后", 9, MUTED, true), lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 12));
+            for (JSONObject o : others) add(col, scheduleRow(o), sdp(46), 5);
+        }
+
+        TextView addBtn = tv("添加日程", 10, ON_PRIMARY, true);
+        addBtn.setGravity(Gravity.CENTER);
+        addBtn.setBackground(round(pal.primary, 100));
+        tap(addBtn, this::buildScheduleAdd);
+        add(col, addBtn, sdp(36), 14);
+
+        bottomSafe(col);
+        sv.addView(col);
+        root.addView(sv);
+        addIndicator(sv);
+        glassifyIfDeepPage();
+    }
+
+    LinearLayout scheduleRow(final JSONObject o) {
+        LinearLayout r = row();
+        r.setBackground(rowCardBg());
+        r.setPadding(dp(12), 0, dp(12), 0);
+        TextView time = tv(o.optString("time"), 11, pal.primary, true);
+        r.addView(time, new LinearLayout.LayoutParams(sdp(46), -2));
+        LinearLayout t = column();
+        t.addView(tv(o.optString("title"), 11, TEXT, false));
+        String date = o.optString("date");
+        if (!date.equals(LocalDate.now().toString())) {
+            t.addView(tv(date, 8, MUTED, false), lp(ViewGroup.LayoutParams.WRAP_CONTENT, -1, 1));
+        }
+        r.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        TextView del = tv("\u00d7", 13, MUTED, true);
+        del.setPadding(dp(6), 0, dp(6), 0);
+        tap(del, () -> {
+            JSONArray a = scheduleItems();
+            JSONArray out = new JSONArray();
+            String key = o.optString("date") + o.optString("time") + o.optString("title");
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject x = a.optJSONObject(i);
+                if (x == null) continue;
+                String k2 = x.optString("date") + x.optString("time") + x.optString("title");
+                if (!k2.equals(key)) out.put(x);
+            }
+            saveSchedule(out);
+            buildSchedule();
+        });
+        r.addView(del);
+        return r;
+    }
+
+    void buildScheduleAdd() {
+        nav = 25;
+        final LocalDate[] day = {LocalDate.now()};
+        final int[] hm = {9, 0};
+
+        root.removeAllViews();
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        LinearLayout col = column();
+        col.setPadding(sidePad(), topPad(8), sidePad(), 0);
+        col.addView(head("新日程", "返回", this::buildSchedule));
+
+        final EditText et = new EditText(this);
+        et.setHint("做什么");
+        et.setSingleLine(true);
+        et.setTextSize(10 * typeScale());
+        et.setTypeface(uiTypeface(false));
+        et.setTextColor(TEXT);
+        et.setHintTextColor(MUTED);
+        et.setBackground(round(CARD, 14));
+        et.setPadding(dp(12), dp(5), dp(12), dp(5));
+        col.addView(et, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(34), 8));
+
+        final TextView hourTv = tv(String.format("%02d", hm[0]), 20, TEXT, true);
+        final TextView minTv = tv(String.format("%02d", hm[1]), 20, TEXT, true);
+        LinearLayout timeRow = row();
+        timeRow.setGravity(Gravity.CENTER);
+        timeRow.addView(pickerRow("时", hourTv,
+                () -> { hm[0] = (hm[0] + 23) % 24; hourTv.setText(String.format("%02d", hm[0])); },
+                () -> { hm[0] = (hm[0] + 1) % 24; hourTv.setText(String.format("%02d", hm[0])); }),
+                new LinearLayout.LayoutParams(0, dp(46), 1f));
+        TextView colon = tv(":", 18, MUTED, true);
+        colon.setPadding(dp(4), 0, dp(4), 0);
+        timeRow.addView(colon);
+        timeRow.addView(pickerRow("分", minTv,
+                () -> { hm[1] = (hm[1] + 55) % 60; minTv.setText(String.format("%02d", hm[1])); },
+                () -> { hm[1] = (hm[1] + 5) % 60; minTv.setText(String.format("%02d", hm[1])); }),
+                new LinearLayout.LayoutParams(0, dp(46), 1f));
+        add(col, timeRow, -1, 12);
+
+        // 日期：日历选择（可选未来）
+        final int[] ymSel = {day[0].getYear(), day[0].getMonthValue()};
+        LinearLayout monthRow = row();
+        TextView prevM = tv("\u2039", 15, pal.primary, true);
+        prevM.setPadding(dp(10), 0, dp(10), 0);
+        TextView nextM = tv("\u203a", 15, pal.primary, true);
+        nextM.setPadding(dp(10), 0, dp(10), 0);
+        final TextView monthLabel = tv(ymSel[0] + " 年 " + ymSel[1] + " 月", 10.5f, TEXT, true);
+        monthLabel.setGravity(Gravity.CENTER);
+        monthLabel.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+        monthRow.addView(prevM);
+        monthRow.addView(monthLabel);
+        monthRow.addView(nextM);
+
+        LinearLayout weekRow = row();
+        for (String w : new String[]{"日", "一", "二", "三", "四", "五", "六"}) {
+            TextView t = tv(w, 7.5f, MUTED, false);
+            t.setGravity(Gravity.CENTER);
+            t.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+            weekRow.addView(t);
+        }
+
+        final TextView dateTv = tv("已选 " + day[0], 9, pal.primary, true);
+        dateTv.setGravity(Gravity.CENTER);
+
+        final CalendarGrid[] gRef = new CalendarGrid[1];
+        CalendarGrid cal = new CalendarGrid((y, m, d) -> {
+            day[0] = LocalDate.of(y, m, d);
+            dateTv.setText("已选 " + day[0]);
+            java.util.Set<Integer> one = new java.util.HashSet<>();
+            one.add(d);
+            if (gRef[0] != null) gRef[0].setMarked(one);
+        });
+        gRef[0] = cal;
+        cal.setMonth(ymSel[0], ymSel[1]);
+        java.util.Set<Integer> initMark = new java.util.HashSet<>();
+        initMark.add(day[0].getDayOfMonth());
+        cal.setMarked(initMark);
+
+        tap(prevM, () -> {
+            ymSel[1]--;
+            if (ymSel[1] == 0) { ymSel[1] = 12; ymSel[0]--; }
+            monthLabel.setText(ymSel[0] + " 年 " + ymSel[1] + " 月");
+            cal.setMonth(ymSel[0], ymSel[1]);
+        });
+        tap(nextM, () -> {
+            ymSel[1]++;
+            if (ymSel[1] == 13) { ymSel[1] = 1; ymSel[0]++; }
+            monthLabel.setText(ymSel[0] + " 年 " + ymSel[1] + " 月");
+            cal.setMonth(ymSel[0], ymSel[1]);
+        });
+
+        col.addView(monthRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(24), 10));
+        col.addView(weekRow, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(14), 2));
+        col.addView(cal, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(140), 2));
+        col.addView(dateTv, lp(ViewGroup.LayoutParams.MATCH_PARENT, -1, 4));
+
+        TextView save = tv("添加", 10.5f, ON_PRIMARY, true);
+        save.setGravity(Gravity.CENTER);
+        save.setBackground(round(pal.primary, 100));
+        tap(save, () -> {
+            String title = et.getText().toString().trim();
+            if (title.isEmpty()) title = "日程";
+            JSONArray arr = scheduleItems();
+            try {
+                JSONObject o = new JSONObject();
+                o.put("title", title);
+                o.put("date", day[0].toString());
+                o.put("time", String.format("%02d:%02d", hm[0], hm[1]));
+                arr.put(o);
+                saveSchedule(arr);
+            } catch (Exception ignored) {
+            }
+            hideKeyboard();
+            buildSchedule();
+        });
+        add(col, save, sdp(34), 12);
+
+        bottomSafe(col);
+        sv.addView(col);
+        root.addView(sv);
+        addIndicator(sv);
+        glassifyIfDeepPage();
+    }
+
     void buildBottle() {
         nav = 17;
+        prefs.edit().putBoolean("bottleUnread", false).apply();
         root.removeAllViews();
         final ScalingList slv = roundScreen ? new ScalingList(dp(10)) : null;
 
@@ -3177,6 +3649,47 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+
+    static final String BOTTLE_CHANNEL = "bottle_back";
+
+    void notifyBottleBack(String name, String text) {
+        try {
+            android.app.NotificationManager nm =
+                    (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                if (nm.getNotificationChannel(BOTTLE_CHANNEL) == null) {
+                    android.app.NotificationChannel ch = new android.app.NotificationChannel(
+                            BOTTLE_CHANNEL, "漂流瓶", android.app.NotificationManager.IMPORTANCE_DEFAULT);
+                    ch.setDescription("漂流瓶漂回来时提醒");
+                    nm.createNotificationChannel(ch);
+                }
+            }
+            android.app.Notification.Builder b = (android.os.Build.VERSION.SDK_INT >= 26)
+                    ? new android.app.Notification.Builder(this, BOTTLE_CHANNEL)
+                    : new android.app.Notification.Builder(this);
+
+            String title = name == null || name.isEmpty() ? "漂流瓶漂回来了" : "「" + name + "」漂回来了";
+            String body = text == null ? "" : text;
+            if (body.length() > 40) body = body.substring(0, 40) + "…";
+
+            b.setSmallIcon(android.R.drawable.ic_dialog_email)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(new android.app.Notification.BigTextStyle().bigText(body))
+                    .setAutoCancel(true)
+                    .setShowWhen(true);
+
+            android.content.Intent it = new android.content.Intent(this, MainActivity.class);
+            it.setFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            b.setContentIntent(android.app.PendingIntent.getActivity(
+                    this, 0, it, android.app.PendingIntent.FLAG_UPDATE_CURRENT));
+
+            nm.notify(2000 + (int) (System.currentTimeMillis() % 1000), b.build());
+        } catch (Throwable ignored) {
+        }
+    }
+
     void checkBottomsBack() {
         JSONArray a = bottleList("soloBottles");
         boolean changed = false;
@@ -3192,7 +3705,9 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
             changed = true;
+            prefs.edit().putBoolean("bottleUnread", true).apply();
             unlockAch("itback");
+            notifyBottleBack(o.optString("name"), o.optString("text"));
         }
         if (changed) bottlePut("soloBottles", a);
     }
@@ -3421,10 +3936,10 @@ public class MainActivity extends Activity {
             if (nav != 0 && nav != 1) glassifyIfDeepPage();
 }
 
-    static final String[] ACH_IDS = {"longevity", "developer", "persist", "diary", "donate", "update", "letter", "itback", "dig", "roundy", "sedulous", "birthday", "egg"};
-    static final String[] ACH_NAMES = {"寿比南山", "试图打开开发者", "坚持不懈", "今天结束了", "富二代", "发现新功能", "第一封信", "它回来了", "考古", "圆圆的", "Sedulous", "生日快乐", "彩蛋"};
-    static final String[] ACH_DESC = {"人生超过 30000 天时解锁", "连续点击关于页图标 5 次", "连续点击关于页图标 10 下", "写下第一篇今日小日记", "点开赞赏页时解锁", "第一次更新应用后解锁", "第一次封好漂流瓶时解锁", "漂流瓶漂回来的时候解锁", "第一次打开历史上的今天", "在圆形的表盘上打开应用", "第一次开始番茄钟计时", "生日当天打开应用时解锁", "在关于页连点图标 20 次"};
-    static final boolean[] ACH_HIDDEN = {false, false, false, false, false, false, false, false, false, false, false, false, true};
+    static final String[] ACH_IDS = {"longevity", "developer", "persist", "diary", "donate", "update", "letter", "itback", "dig", "roundy", "sedulous", "birthday", "countdown", "egg"};
+    static final String[] ACH_NAMES = {"寿比南山", "试图打开开发者", "坚持不懈", "今天结束了", "富二代", "发现新功能", "第一封信", "它回来了", "考古", "圆圆的", "Sedulous", "生日快乐", "可计日而待矣", "彩蛋"};
+    static final String[] ACH_DESC = {"人生超过 30000 天时解锁", "连续点击关于页图标 5 次", "连续点击关于页图标 10 下", "写下第一篇今日小日记", "点开赞赏页时解锁", "第一次更新应用后解锁", "第一次封好漂流瓶时解锁", "漂流瓶漂回来的时候解锁", "第一次打开历史上的今天", "在圆形的表盘上打开应用", "第一次开始番茄钟计时", "生日当天打开应用时解锁", "第一次设置倒数日时解锁", "在关于页连点图标 20 次"};
+    static final boolean[] ACH_HIDDEN = {false, false, false, false, false, false, false, false, false, false, false, false, false, true};
     int iconTaps = 0;
     long iconTapAt = 0;
 
@@ -3444,7 +3959,7 @@ public class MainActivity extends Activity {
             this.title = title;
             Typeface f = null;
             try {
-                f = getResources().getFont(R.font.misans_medium);
+                f = getResources().getFont(R.font.pixel);
             } catch (Throwable ignored) {
             }
             face = f != null ? f : uiTypeface(true);
@@ -3530,6 +4045,8 @@ public class MainActivity extends Activity {
         if (nav == 21) buildFeedback();
         if (nav == 22) buildPrivacy();
         if (nav == 23) buildFontPicker();
+        if (nav == 24) buildSchedule();
+        if (nav == 25) buildScheduleAdd();
     }
 
     String diaryKey(LocalDate d) {
@@ -3584,6 +4101,13 @@ public class MainActivity extends Activity {
     }
 
     static final String[][] CHANGELOG = {
+            {"2.1", "· 新增日程：可选未来日期，今天的安排按时排序\n"
+                    + "· 倒数日改用日历选择日期\n"
+                    + "· 新增启动动画：图标与「3万天」淡入居中后放大进入\n"
+                    + "· 漂流瓶到期发系统通知，主界面卡片显示红点\n"
+                    + "· 圆屏下所有页面统一使用弧形滑动指示器，贴合表盘弧度\n"
+                    + "· 番茄钟运行时在系统通知中显示剩余时间\n"
+                    + "· 图标换为高分辨率版本，边缘更清晰"},
             {"2.0", "· 新增番茄钟：学习 / 短休息 / 长休息、轮次统计、到点震动提醒\n"
                     + "· 番茄钟方屏沿圆角描边，圆屏满屏圆环，左右滑动切换计时与设置\n"
                     + "· 新增漂流瓶：写给未来的自己，可给瓶子命名，到期后才会显示内容\n"
@@ -3884,6 +4408,7 @@ public class MainActivity extends Activity {
 
         sv.addView(col, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         root.addView(sv);
+        addIndicator(sv);
             if (nav != 0 && nav != 1) glassifyIfDeepPage();
 }
 
@@ -4353,7 +4878,7 @@ public class MainActivity extends Activity {
             float pos = Math.min(1f, Math.max(0f, shownPos));
             float start = pos * (1f - shownSize);
 
-            if (sl != null) {
+            if (roundScreen) {
                 drawCurved(canvas, getWidth(), getHeight(), start, shownSize);
             } else {
                 drawStraight(canvas, getWidth(), getHeight(), start, shownSize);
@@ -4393,13 +4918,21 @@ public class MainActivity extends Activity {
         // androidx.wear.compose.material drawCurvedIndicator, verbatim geometry
         void drawCurved(Canvas canvas, float w, float h, float start, float size) {
             float padPx = dp(2), widthPx = dp(4), heightPx = dp(50);
-            float diameter = Math.max(w, h);
+            // 以整块屏幕的圆为准，保证弧线贴合表盘弧度
+            android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+            float sw = dm.widthPixels, sh = dm.heightPixels;
+            float diameter = Math.min(sw, sh);
             float usableHalf = diameter / 2f - padPx;
             float sweep = (float) Math.toDegrees(2 * Math.asin(Math.min(1, (heightPx / 2f) / usableHalf)));
 
+            int[] loc = new int[2];
+            getLocationInWindow(loc);
             float arcW = diameter - 2 * padPx - widthPx;
-            float left = w - diameter + padPx + widthPx / 2f;
-            float top = (h - diameter) / 2f + padPx + widthPx / 2f;
+            // 圆心在屏幕中心，换算到本视图坐标系
+            float cx = sw / 2f - loc[0];
+            float cy = sh / 2f - loc[1];
+            float left = cx - arcW / 2f;
+            float top = cy - arcW / 2f;
             RectF arc = new RectF(left, top, left + arcW, top + arcW);
 
             p.setStyle(Paint.Style.STROKE);

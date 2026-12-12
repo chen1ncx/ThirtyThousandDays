@@ -14,7 +14,7 @@ rm -rf build
 mkdir -p build/gen build/classes build/dex build/res
 
 echo "[1/6] icon"
-python3 make_icon.py
+# python3 make_icon.py  # 使用提供的 PNG
 
 VERSION_CODE=$(grep -o 'android:versionCode="[0-9]*"' AndroidManifest.xml | grep -o '[0-9]*')
 VERSION_NAME=$(grep -o 'android:versionName="[^"]*"' AndroidManifest.xml | sed 's/.*="//;s/"//')
