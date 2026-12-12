@@ -2110,16 +2110,19 @@ public class MainActivity extends Activity {
 
     @Override
     protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
         try {
             float sc = base.getSharedPreferences("days3w", MODE_PRIVATE).getFloat("uiScale", 1f);
             if (sc != 1f) {
-                Configuration c = new Configuration(base.getResources().getConfiguration());
-                c.densityDpi = Math.round(c.densityDpi * sc);
-                base = base.createConfigurationContext(c);
+                Configuration override = new Configuration();
+                override.densityDpi = Math.round(
+                        base.getResources().getDisplayMetrics().densityDpi * sc);
+                // 用 applyOverrideConfiguration 而不是 createConfigurationContext，
+                // 否则系统会认为配置一直在变，触发无限重建（屏幕反复刷新）
+                applyOverrideConfiguration(override);
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
-        super.attachBaseContext(base);
     }
 
     View settingsPanel;
@@ -2384,6 +2387,8 @@ public class MainActivity extends Activity {
     }
 
     void setScale(float v) {
+        float cur = prefs.getFloat("uiScale", 1f);
+        if (Math.abs(cur - v) < 0.001f) return;
         prefs.edit().putFloat("uiScale", v).apply();
         pendingNav = 13;
         recreate();
